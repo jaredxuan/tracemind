@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build outputs & TypeScript incremental cache
+dist/
+dist-ssr/
+*.tsbuildinfo
+*.local
+
+# Environment variables
+.env*
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Test & coverage outputs
+coverage/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
