@@ -1,8 +1,9 @@
 import {
   DB_NAME,
-  DB_VERSION,
+  INDEX_FOLDERS_BY_ORDER,
   INDEX_PAGES_BY_ORDER,
   INDEX_STROKES_BY_PAGE_ID,
+  STORE_FOLDERS,
   STORE_META,
   STORE_PAGES,
   STORE_STROKES,
@@ -30,18 +31,54 @@ export function transactionDone(tx: IDBTransaction): Promise<void> {
   });
 }
 
-export function openTraceMindDatabase(factory?: IDBFactory): Promise<IDBDatabase> {
+export function openTraceMindDatabase(
+  factory?: IDBFactory,
+  onVersionChange?: () => void,
+): Promise<IDBDatabase> {
   const idb = factory ?? globalThis.indexedDB;
   if (!idb) {
-    return Promise.reject(new StorageUnavailableError('IndexedDB is not available in this environment.'));
+    return Promise.reject(
+      new StorageUnavailableError('IndexedDB is not available in this environment.'),
+    );
   }
 
   return new Promise<IDBDatabase>((resolve, reject) => {
+    let settled = false;
     let request: IDBOpenDBRequest;
+
+    // Fail-safe guard so an unresponsive IDB service never freezes the splash screen
+    const timeoutId = globalThis.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new StorageUnavailableError('IndexedDB open request timed out.'));
+    }, 3000);
+
+    const finishResolve = (db: IDBDatabase) => {
+      if (settled) {
+        db.close();
+        return;
+      }
+      settled = true;
+      globalThis.clearTimeout(timeoutId);
+      db.onversionchange = () => {
+        db.close();
+        onVersionChange?.();
+      };
+      resolve(db);
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(timeoutId);
+      reject(err);
+    };
+
     try {
-      request = idb.open(DB_NAME, DB_VERSION);
+      // Open without forcing a higher version so legacy v1 tabs never block new tabs
+      request = idb.open(DB_NAME);
     } catch (error) {
-      reject(new StorageUnavailableError('Failed to open IndexedDB.', { cause: error }));
+      finishReject(new StorageUnavailableError('Failed to open IndexedDB.', { cause: error }));
       return;
     }
 
@@ -51,6 +88,11 @@ export function openTraceMindDatabase(factory?: IDBFactory): Promise<IDBDatabase
       if (!db.objectStoreNames.contains(STORE_PAGES)) {
         const pagesStore = db.createObjectStore(STORE_PAGES, { keyPath: 'id' });
         pagesStore.createIndex(INDEX_PAGES_BY_ORDER, 'order', { unique: false });
+      }
+
+      if (!db.objectStoreNames.contains(STORE_FOLDERS)) {
+        const foldersStore = db.createObjectStore(STORE_FOLDERS, { keyPath: 'id' });
+        foldersStore.createIndex(INDEX_FOLDERS_BY_ORDER, 'order', { unique: false });
       }
 
       if (!db.objectStoreNames.contains(STORE_STROKES)) {
@@ -64,11 +106,11 @@ export function openTraceMindDatabase(factory?: IDBFactory): Promise<IDBDatabase
     };
 
     request.onsuccess = () => {
-      resolve(request.result);
+      finishResolve(request.result);
     };
 
     request.onerror = () => {
-      reject(
+      finishReject(
         new StorageUnavailableError('Unable to open IndexedDB database.', {
           cause: request.error,
         }),
@@ -76,7 +118,9 @@ export function openTraceMindDatabase(factory?: IDBFactory): Promise<IDBDatabase
     };
 
     request.onblocked = () => {
-      reject(new StorageUnavailableError('IndexedDB open request was blocked by another tab.'));
+      finishReject(
+        new StorageUnavailableError('IndexedDB open request was blocked by another tab.'),
+      );
     };
   });
 }

@@ -1,13 +1,14 @@
 import { useEffect } from 'react';
 import { AiPromptBar } from './components/AiPromptBar.tsx';
 import { AiScanBar } from './components/AiScanBar.tsx';
-import { ApiSettingsModal } from './components/ApiSettingsModal.tsx';
 import { CanvasViewport } from './components/CanvasViewport.tsx';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
 import { PageSwitcher } from './components/PageSwitcher.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
 import { TraceControlPanel } from './components/TraceControlPanel.tsx';
 import { TraceEvaluationHud } from './components/TraceEvaluationHud.tsx';
 import { TraceLayer } from './components/TraceLayer.tsx';
+import { WorkspaceManagerModal } from './components/WorkspaceManagerModal.tsx';
 import { useCanvasStore } from './store/useCanvasStore.ts';
 
 export function App() {
@@ -44,7 +45,8 @@ export function App() {
         <FloatingToolbar />
       </div>
 
-      <ApiSettingsModal />
+      <WorkspaceManagerModal />
+      <SettingsModal />
     </main>
   );
 }

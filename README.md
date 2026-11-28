@@ -35,11 +35,15 @@
   - Interactive step bar, play/pause/replay controls, opacity slider (`0%–100%`), and visibility toggle.
 - **One-Click Commit to Canvas (`确认写入笔记`)**
   - Converts AI SVG paths and text labels into first-class canvas `Stroke` records persisted in IndexedDB, supporting atomic `Ctrl/Cmd+Z` undo/redo and vector eraser removal.
-- **Multi-Provider AI Engine & Local Privacy**
+- **Multi-Provider AI Engine, Connectivity Probe & Unified Settings (`SettingsModal`)**
   - Supports **Google Gemini** (`gemini-3.8-flash` native vision), **SiliconFlow**, **Zhipu GLM-4V**, **Qwen-VL**, **OpenAI**, **OpenRouter**, **Moonshot Kimi**, **DeepSeek** (geometric digest mode with vision warning guardrails), local **Ollama**, and unlimited **custom OpenAI/Gemini-compatible endpoints**.
+  - Dual-tab **Settings Center** consolidates **AI Model & Endpoint** (including minimal-token `testAiProviderConnection` probe) and **Canvas & Preferences** (paper style, default new-page paper, pressure sensitivity, stroke smoothing, deviation threshold `8px–40px`, playback speed, and theme), accessed via the top-right model status pill (`AiScanBar`).
   - All API keys and custom provider profiles remain strictly in browser `localStorage` and communicate directly from browser to provider.
+- **Folders, Workspace Manager & Multi-Format Export (`WorkspaceManagerModal`, `PageSwitcher`)**
+  - Organize pages inside collapsible **folders** (create, rename, filter, move pages, and safe non-empty folder deletion that atomically returns child pages to root without losing notes), plus page duplication and legacy IndexedDB migration.
+  - Export current notes (with optional paper background and AI annotations) as HiDPI **PNG** (`1x / 2x / 3x` or copy to clipboard), crisp vector **SVG**, or folder-preserving **`.tracemind.json`** workspace/page backup bundles for round-trip import.
 - **Pressure-Sensitive Ink & Multi-Page IndexedDB Persistence**
-  - Real stylus hardware pressure smoothing + velocity-modulated synthetic mouse pressure (`StrokeInputProcessor`), multi-layer HiDPI rendering, paper backgrounds (`blank`, `dots`, `grid`, `ruled`), light/dark themes, and automatic per-page IndexedDB recovery.
+  - Real stylus hardware pressure smoothing + velocity-modulated synthetic mouse pressure (`StrokeInputProcessor`), multi-layer HiDPI rendering, paper backgrounds (`blank`, `dots`, `grid`, `ruled`), light/dark themes, and versionless IndexedDB recovery.
 
 ### Core Engineering Architecture
 
@@ -50,7 +54,7 @@
 2. **Bidirectional Chamfer Distance Tracing Evaluator (`src/core/evaluation/traceScorer.ts`)**
    - Uses `SVGGeometryElement.getPointAtLength()` (`sampleSvgReferencePaths`) to uniformly discretize AI SVG paths into a reference point cloud, and resamples newly drawn user strokes (`resampleUserStrokes`) to uniform arc-length intervals.
    - Computes the bidirectional average minimum Euclidean distance (approximate **Chamfer Distance**: forward user→reference precision + backward reference→user coverage) normalized to a `0–100` fit score.
-   - Contiguous segments drifting beyond the threshold (`18px`) are isolated into `DeviatedSegment` paths and highlighted with a blinking SVG overlay (`tracemind-deviation-blink`). Verified by Vitest unit tests in `src/core/evaluation/__tests__/traceScorer.test.ts`.
+   - Contiguous segments drifting beyond the configurable threshold (default `18px`, adjustable `8px–40px` in Settings) are isolated into `DeviatedSegment` paths and highlighted with a blinking SVG overlay (`tracemind-deviation-blink`). Verified by Vitest unit tests in `src/core/evaluation/__tests__/traceScorer.test.ts`.
 
 ### Project Structure
 
@@ -59,11 +63,12 @@ src/
 ├── core/
 │   ├── canvas/       # Pressure smoothing, perfect-freehand Path2D renderer, vector eraser, Command history
 │   ├── vision/       # Offscreen 10x10 A1-J10 grid compositor & local stroke geometry summarizer
-│   ├── ai/           # Multi-provider clients (Gemini + OpenAI-compatible), prompts, schema parser, Commit converter
+│   ├── ai/           # Multi-provider clients (Gemini + OpenAI-compatible), connectivity probe, prompts, schema parser, Commit converter
 │   ├── evaluation/   # Bidirectional Chamfer Distance scorer & deviation detector
-│   └── storage/      # IndexedDB multi-page & incremental stroke repository
-├── store/            # Zustand stores (canvas/history/storage + AI scan/playback/evaluation)
-└── components/       # Floating minimalist UI, TraceLayer, TraceEvaluationHud, ApiSettingsModal
+│   ├── export/       # HiDPI PNG/SVG renderer, thumbnails, and folder-aware .tracemind.json backup bundle serializer/parser
+│   └── storage/      # Versionless IndexedDB folders/pages/strokes repository & legacy v1 migration
+├── store/            # Zustand stores (canvas/folders/history/storage + AI scan/playback/evaluation)
+└── components/       # Floating minimalist UI, PageSwitcher, WorkspaceManagerModal, unified SettingsModal, TraceLayer, TraceControlPanel, TraceEvaluationHud
 ```
 
 ### Quick Start
@@ -103,11 +108,15 @@ npm run build
   - 提供播放/暂停/重播、交互式步骤条、透明度滑块（`0%–100%`）与显隐开关。
 - **一键确认写入笔记（`确认写入笔记`）**
   - 将当前临摹层的 SVG 路径与 `traceLabels` 文字标签一键转换为标准画布笔划记录，原子提交至 IndexedDB 并自动关闭临摹层；写入后支持一步 `Ctrl/Cmd+Z` 整批撤销、重做及常规橡皮擦擦除。
-- **多模型服务商双引擎自由切换**
+- **多模型服务商、连通性测试与统一设置中心（`SettingsModal`）**
   - 内置 **Google Gemini**（默认 `gemini-3.8-flash` 原生视觉）、**硅基流动 SiliconFlow**（`Qwen2.5-VL` 等）、**智谱 GLM-4V**、**通义千问 Qwen-VL**、**OpenAI**、**OpenRouter**、**Moonshot (Kimi)**、**DeepSeek**（纯文本几何摘要模式 + 视觉防呆提醒）、本地 **Ollama**（免 Key）及无限 **自定义 OpenAI/Gemini 兼容端点**。
+  - 合并为双标签 **统一设置中心**：标签页 A 管理模型、端点与最小 Token 连通性探测（`testAiProviderConnection`），标签页 B 集中管理纸张底纹、新建页默认纸张、标尺网格、画笔/荧光笔/橡皮尺寸、压感灵敏度、防抖平滑、临摹偏离阈值（`8px–40px`）与亮/暗色主题；顶栏通过轻量模型状态胶囊一键直达。
   - 所有 API Key 仅存储于当前浏览器 `localStorage`，请求直连服务商接口，绝不经过第三方服务器。
+- **文件夹层级管理、工作区与多格式导出（`WorkspaceManagerModal` / `PageSwitcher`）**
+  - 支持 **文件夹** 新建、重命名、折叠/展开、按目录筛选与页面归类移动；删除非空文件夹时通过 IndexedDB 单事务原子将子页面自动移回根目录“未归类”，绝不误删笔记，并兼容旧版无文件夹数据的平滑迁移。
+  - 支持页面复制、检索，以及一键导出 **高清 PNG**（`1x / 2x / 3x` 倍率、复制到剪贴板、可选叠加 AI 标注与纸张底纹）、矢量 **SVG** 与保留文件夹映射的 **`.tracemind.json`** 工作区/单页备份包回溯导入。
 - **压感矢量画布与 IndexedDB 多页面持久化**
-  - 支持触控笔硬件压感平滑、鼠标速度映射自然笔锋、空白/点阵/方格/横线纸张背景、亮/暗主题自适应墨色、多页面管理与刷新自动恢复。
+  - 支持触控笔硬件压感平滑、鼠标速度映射自然笔锋、空白/点阵/方格/横线纸张背景、亮/暗主题自适应墨色，以及无强制版本号的防卡死 IndexedDB 自动恢复。
 
 ### 关键工程架构说明
 
@@ -117,7 +126,7 @@ npm run build
    - 针对纯文本推理模型（如 `deepseek-chat`），通过 `buildStrokeGeometrySummary`（`src/core/vision/strokeSummary.ts`）在本地无依赖提取笔画包围盒、RDP 简化顶点、形状分类与网格占用摘要。
 2. **基于双向倒角距离（Chamfer Distance）的临摹契合度评估（`src/core/evaluation/traceScorer.ts`）**
    - 利用 `SVGGeometryElement.getPointAtLength()` 将 AI 基准 SVG 路径均匀离散采样为参考点集，同时对临摹练习模式下新画的用户笔迹做等弧长重采样。
-   - 计算用户采样点到基准点集的**双向平均最小欧氏距离**（前向落笔精准度 + 后向轨迹覆盖率），指数归一化为 `0–100` 的实时临摹契合度分数，并在局部偏离超过阈值（`18px`）时切片提取偏离段，支持在画板上闪烁高亮提示。
+   - 计算用户采样点到基准点集的**双向平均最小欧氏距离**（前向落笔精准度 + 后向轨迹覆盖率），指数归一化为 `0–100` 的实时临摹契合度分数，并在局部偏离超过设定阈值（默认 `18px`，可在设置中调节 `8px–40px`）时切片提取偏离段，支持在画板上闪烁高亮提示。
    - 算法逻辑已在 `src/core/evaluation/__tests__/traceScorer.test.ts` 中通过 Vitest 单元测试验证。
 
 ### 本地安装与启动步骤

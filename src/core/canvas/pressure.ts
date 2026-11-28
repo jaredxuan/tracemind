@@ -13,6 +13,8 @@ export interface PressureProcessorOptions {
   readonly minPressure?: number;
   /** Maximum normalized pressure clamp. */
   readonly maxPressure?: number;
+  /** Whether pressure variation is active (false produces uniform neutral ink). */
+  readonly pressureSensitivity?: boolean;
 }
 
 const DEFAULT_OPTIONS: Required<PressureProcessorOptions> = {
@@ -22,6 +24,7 @@ const DEFAULT_OPTIONS: Required<PressureProcessorOptions> = {
   maxVelocityPxPerMs: 2.6,
   minPressure: 0.14,
   maxPressure: 0.96,
+  pressureSensitivity: true,
 };
 
 export function normalizePointerKind(pointerType: string): PointerKind {
@@ -65,6 +68,10 @@ export class StrokeInputProcessor {
     };
   }
 
+  updateOptions(options: PressureProcessorOptions): void {
+    Object.assign(this.opts, options);
+  }
+
   start(sample: RawPointerSample): StrokePoint {
     this.pointerKind = normalizePointerKind(sample.pointerType);
     this.lastRawTime = sample.t;
@@ -105,7 +112,9 @@ export class StrokeInputProcessor {
     this.smoothedVelocity = this.smoothedVelocity * 0.65 + instantVelocity * 0.35;
 
     let nextPressure: number;
-    if (this.pointerKind === 'pen' && sample.pressure > 0) {
+    if (!this.opts.pressureSensitivity) {
+      nextPressure = 0.55;
+    } else if (this.pointerKind === 'pen' && sample.pressure > 0) {
       const clampedHardware = clamp(
         sample.pressure,
         this.opts.minPressure,
@@ -164,6 +173,9 @@ export class StrokeInputProcessor {
   }
 
   private resolveInitialPressure(rawPressure: number, kind: PointerKind): number {
+    if (!this.opts.pressureSensitivity) {
+      return 0.55;
+    }
     if (kind === 'pen' && rawPressure > 0) {
       return clamp(rawPressure, this.opts.minPressure, this.opts.maxPressure);
     }

@@ -12,6 +12,7 @@ import {
   PEN_HIGHLIGHTER_DEFAULT_OPACITY,
   computeStrokeBoundingBox,
   type DrawTool,
+  type FolderDocument,
   type IndexedStrokeSnapshot,
   type PageDocument,
   type PaperBackground,
@@ -22,17 +23,29 @@ import {
   type ToolSizes,
 } from '../core/canvas/index.ts';
 import {
+  createDefaultFolder,
   createDefaultPage,
+  createDefaultPreferences,
   createWorkspaceRepository,
+  type NewPageBackgroundMode,
   type WorkspacePreferences,
   type WorkspaceRepository,
 } from '../core/storage/index.ts';
+import type { WorkspaceBackupPageEntry } from '../core/export/index.ts';
+import { useAiTraceStore } from './useAiTraceStore.ts';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+export type WorkspaceManagerTab = 'files' | 'export';
 
 export interface ViewportDimensions {
   readonly width: number;
   readonly height: number;
+}
+
+export interface CreatePageOptions {
+  readonly title?: string;
+  readonly background?: PaperBackground;
+  readonly folderId?: string | null;
 }
 
 export interface CanvasStoreState {
@@ -42,12 +55,21 @@ export interface CanvasStoreState {
   readonly storageError: string | null;
   readonly viewportSize: ViewportDimensions;
 
+  readonly isWorkspaceManagerOpen: boolean;
+  readonly workspaceManagerTab: WorkspaceManagerTab;
+
   readonly theme: ThemeMode;
   readonly activeTool: DrawTool;
   readonly penColor: string;
   readonly highlighterColor: string;
   readonly toolSizes: ToolSizes;
+  readonly showReferenceGrid: boolean;
+  readonly pressureSensitivity: boolean;
+  readonly strokeSmoothing: number;
+  readonly confirmBeforeClear: boolean;
+  readonly defaultNewPageBackground: NewPageBackgroundMode;
 
+  readonly folders: readonly FolderDocument[];
   readonly pages: readonly PageDocument[];
   readonly activePageId: string;
   readonly strokes: readonly Stroke[];
@@ -56,12 +78,21 @@ export interface CanvasStoreState {
 
   hydrate: () => Promise<void>;
   setViewportSize: (size: ViewportDimensions) => void;
+  openWorkspaceManager: (tab?: WorkspaceManagerTab) => void;
+  closeWorkspaceManager: () => void;
+
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setTool: (tool: DrawTool) => void;
   setActiveColor: (color: string) => void;
   setToolSize: (tool: DrawTool, size: number) => void;
-  setPaperBackground: (background: PaperBackground) => void;
+  setPaperBackground: (background: PaperBackground, pageId?: string) => void;
+  setShowReferenceGrid: (show: boolean) => void;
+  setPressureSensitivity: (enabled: boolean) => void;
+  setStrokeSmoothing: (smoothing: number) => void;
+  setConfirmBeforeClear: (confirm: boolean) => void;
+  setDefaultNewPageBackground: (mode: NewPageBackgroundMode) => void;
+  resetPreferencesToDefaults: () => void;
 
   commitStroke: (points: readonly StrokePoint[]) => void;
   commitBatchStrokes: (strokes: readonly Stroke[], label?: string) => void;
@@ -70,10 +101,23 @@ export interface CanvasStoreState {
   undo: () => void;
   redo: () => void;
 
-  createPage: () => Promise<void>;
+  createFolder: (name?: string) => Promise<FolderDocument | null>;
+  renameFolder: (folderId: string, name: string) => Promise<void>;
+  toggleFolderExpanded: (folderId: string) => void;
+  deleteFolder: (folderId: string) => Promise<number>;
+  movePageToFolder: (pageId: string, folderId: string | null) => Promise<void>;
+
+  createPage: (options?: CreatePageOptions) => Promise<void>;
+  duplicatePage: (pageId: string) => Promise<void>;
   switchPage: (pageId: string) => Promise<void>;
   renamePage: (pageId: string, title: string) => Promise<void>;
   deletePage: (pageId: string) => Promise<void>;
+  importWorkspacePages: (
+    entries: readonly WorkspaceBackupPageEntry[],
+    folders?: readonly FolderDocument[],
+  ) => Promise<number>;
+  loadPageStrokesSnapshot: (pageId: string) => Promise<readonly Stroke[]>;
+  loadAllPagesStrokesForPreview: () => Promise<Record<string, Stroke[]>>;
 }
 
 const historyManager = new HistoryManager(100);
@@ -104,6 +148,11 @@ function buildPreferencesSnapshot(state: CanvasStoreState): WorkspacePreferences
     penColor: state.penColor,
     highlighterColor: state.highlighterColor,
     toolSizes: state.toolSizes,
+    showReferenceGrid: state.showReferenceGrid,
+    pressureSensitivity: state.pressureSensitivity,
+    strokeSmoothing: state.strokeSmoothing,
+    confirmBeforeClear: state.confirmBeforeClear,
+    defaultNewPageBackground: state.defaultNewPageBackground,
   };
 }
 
@@ -165,12 +214,21 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       height: typeof window !== 'undefined' ? window.innerHeight : 720,
     },
 
+    isWorkspaceManagerOpen: false,
+    workspaceManagerTab: 'files',
+
     theme: 'light',
     activeTool: 'pen',
     penColor: LIGHT_INK_PALETTE[0] ?? '#18181b',
     highlighterColor: HIGHLIGHTER_PALETTE[0] ?? '#fde047',
     toolSizes: { ...DEFAULT_TOOL_SIZES },
+    showReferenceGrid: false,
+    pressureSensitivity: true,
+    strokeSmoothing: 0.5,
+    confirmBeforeClear: true,
+    defaultNewPageBackground: 'inherit',
 
+    folders: [],
     pages: [],
     activePageId: '',
     strokes: [],
@@ -199,12 +257,20 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
             penColor: workspace.preferences.penColor,
             highlighterColor: workspace.preferences.highlighterColor,
             toolSizes: workspace.preferences.toolSizes,
+            showReferenceGrid: workspace.preferences.showReferenceGrid ?? false,
+            pressureSensitivity: workspace.preferences.pressureSensitivity ?? true,
+            strokeSmoothing: workspace.preferences.strokeSmoothing ?? 0.5,
+            confirmBeforeClear: workspace.preferences.confirmBeforeClear ?? true,
+            defaultNewPageBackground:
+              workspace.preferences.defaultNewPageBackground ?? 'inherit',
+            folders: workspace.folders,
             pages: workspace.pages,
             activePageId: workspace.activePageId,
             strokes: workspace.strokes,
             canUndo: historyManager.canUndo(workspace.activePageId),
             canRedo: historyManager.canRedo(workspace.activePageId),
           });
+          useAiTraceStore.getState().syncActivePage(workspace.activePageId);
         } catch (error: unknown) {
           const fallbackPage = createDefaultPage(0);
           const message =
@@ -216,10 +282,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
             isHydrated: true,
             saveStatus: 'error',
             storageError: message,
+            folders: [],
             pages: [fallbackPage],
             activePageId: fallbackPage.id,
             strokes: [],
           });
+          useAiTraceStore.getState().syncActivePage(fallbackPage.id);
         } finally {
           hydratePromise = null;
         }
@@ -235,6 +303,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       }
       set({ viewportSize });
     },
+
+    openWorkspaceManager: (tab = 'files') =>
+      set({
+        isWorkspaceManagerOpen: true,
+        workspaceManagerTab: tab,
+      }),
+
+    closeWorkspaceManager: () =>
+      set({
+        isWorkspaceManagerOpen: false,
+      }),
 
     setTheme: (theme) => {
       const state = get();
@@ -275,15 +354,16 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       persistPreferences();
     },
 
-    setPaperBackground: (background) => {
+    setPaperBackground: (background, pageId) => {
       const state = get();
-      const activePage = state.pages.find((page) => page.id === state.activePageId);
-      if (!activePage || activePage.background === background) {
+      const targetId = pageId ?? state.activePageId;
+      const targetPage = state.pages.find((page) => page.id === targetId);
+      if (!targetPage || targetPage.background === background) {
         return;
       }
 
       const updatedPage: PageDocument = {
-        ...activePage,
+        ...targetPage,
         background,
         updatedAt: Date.now(),
       };
@@ -295,6 +375,50 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       });
 
       void enqueueWrite(() => repository.savePage(updatedPage));
+    },
+
+    setShowReferenceGrid: (showReferenceGrid) => {
+      set({ showReferenceGrid });
+      persistPreferences();
+    },
+
+    setPressureSensitivity: (pressureSensitivity) => {
+      set({ pressureSensitivity });
+      persistPreferences();
+    },
+
+    setStrokeSmoothing: (strokeSmoothing) => {
+      const clamped = Math.max(0.15, Math.min(0.85, strokeSmoothing));
+      set({ strokeSmoothing: clamped });
+      persistPreferences();
+    },
+
+    setConfirmBeforeClear: (confirmBeforeClear) => {
+      set({ confirmBeforeClear });
+      persistPreferences();
+    },
+
+    setDefaultNewPageBackground: (defaultNewPageBackground) => {
+      set({ defaultNewPageBackground });
+      persistPreferences();
+    },
+
+    resetPreferencesToDefaults: () => {
+      const defaults = createDefaultPreferences(get().activePageId || null);
+      syncDocumentThemeClass(defaults.theme);
+      set({
+        theme: defaults.theme,
+        activeTool: defaults.activeTool,
+        penColor: defaults.penColor,
+        highlighterColor: defaults.highlighterColor,
+        toolSizes: defaults.toolSizes,
+        showReferenceGrid: defaults.showReferenceGrid ?? false,
+        pressureSensitivity: defaults.pressureSensitivity ?? true,
+        strokeSmoothing: defaults.strokeSmoothing ?? 0.5,
+        confirmBeforeClear: defaults.confirmBeforeClear ?? true,
+        defaultNewPageBackground: defaults.defaultNewPageBackground ?? 'inherit',
+      });
+      persistPreferences();
     },
 
     commitStroke: (points) => {
@@ -436,7 +560,116 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       persistDelta(result.delta);
     },
 
-    createPage: async () => {
+    createFolder: async (name) => {
+      const state = get();
+      const maxOrder = state.folders.reduce(
+        (max, folder) => Math.max(max, folder.order),
+        -1,
+      );
+      const nextOrder = maxOrder + 1;
+      const cleanName = name?.trim() || `新建文件夹 ${state.folders.length + 1}`;
+      const newFolder = createDefaultFolder(nextOrder, cleanName);
+
+      set({
+        folders: [...state.folders, newFolder],
+      });
+
+      await enqueueWrite(() => repository.saveFolder(newFolder));
+      return newFolder;
+    },
+
+    renameFolder: async (folderId, name) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const state = get();
+      const target = state.folders.find((f) => f.id === folderId);
+      if (!target || target.name === trimmed) return;
+
+      const updated: FolderDocument = {
+        ...target,
+        name: trimmed,
+        updatedAt: Date.now(),
+      };
+
+      set({
+        folders: state.folders.map((f) => (f.id === folderId ? updated : f)),
+      });
+
+      await enqueueWrite(() => repository.saveFolder(updated));
+    },
+
+    toggleFolderExpanded: (folderId) => {
+      const state = get();
+      const target = state.folders.find((f) => f.id === folderId);
+      if (!target) return;
+
+      const updated: FolderDocument = {
+        ...target,
+        isExpanded: !(target.isExpanded ?? true),
+        updatedAt: Date.now(),
+      };
+
+      set({
+        folders: state.folders.map((f) => (f.id === folderId ? updated : f)),
+      });
+
+      void enqueueWrite(() => repository.saveFolder(updated));
+    },
+
+    deleteFolder: async (folderId) => {
+      const state = get();
+      if (!state.folders.some((f) => f.id === folderId)) {
+        return 0;
+      }
+
+      const now = Date.now();
+      let movedCount = 0;
+      const updatedPages = state.pages.map((page) => {
+        if (page.folderId === folderId) {
+          movedCount += 1;
+          return {
+            ...page,
+            folderId: null,
+            updatedAt: now,
+          };
+        }
+        return page;
+      });
+
+      set({
+        folders: state.folders.filter((f) => f.id !== folderId),
+        pages: updatedPages,
+      });
+
+      await enqueueWrite(() => repository.deleteFolderAndMovePagesToRoot(folderId));
+      return movedCount;
+    },
+
+    movePageToFolder: async (pageId, folderId) => {
+      const state = get();
+      const targetPage = state.pages.find((p) => p.id === pageId);
+      if (!targetPage) return;
+
+      const normalizedFolderId =
+        folderId && state.folders.some((f) => f.id === folderId) ? folderId : null;
+      if ((targetPage.folderId ?? null) === normalizedFolderId) {
+        return;
+      }
+
+      const updatedPage: PageDocument = {
+        ...targetPage,
+        folderId: normalizedFolderId,
+        updatedAt: Date.now(),
+      };
+
+      set({
+        pages: state.pages.map((p) => (p.id === pageId ? updatedPage : p)),
+      });
+
+      await enqueueWrite(() => repository.savePage(updatedPage));
+    },
+
+    createPage: async (options) => {
       const state = get();
       const maxOrder = state.pages.reduce(
         (max, page) => Math.max(max, page.order),
@@ -445,10 +678,30 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       const currentPage = state.pages.find((p) => p.id === state.activePageId);
       const nextOrder = maxOrder + 1;
 
-      const newPage: PageDocument = {
-        ...createDefaultPage(nextOrder, `第 ${state.pages.length + 1} 页`),
-        background: currentPage?.background ?? 'dots',
-      };
+      const resolvedBackground: PaperBackground =
+        options?.background ??
+        (state.defaultNewPageBackground === 'inherit'
+          ? (currentPage?.background ?? 'dots')
+          : state.defaultNewPageBackground);
+
+      const resolvedTitle =
+        options?.title?.trim() || `第 ${state.pages.length + 1} 页`;
+
+      const rawFolderId =
+        options?.folderId !== undefined
+          ? options.folderId
+          : (currentPage?.folderId ?? null);
+      const resolvedFolderId =
+        rawFolderId && state.folders.some((f) => f.id === rawFolderId)
+          ? rawFolderId
+          : null;
+
+      const newPage: PageDocument = createDefaultPage(
+        nextOrder,
+        resolvedTitle,
+        resolvedBackground,
+        resolvedFolderId,
+      );
 
       set({
         pages: [...state.pages, newPage],
@@ -457,10 +710,74 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canUndo: false,
         canRedo: false,
       });
+      useAiTraceStore.getState().syncActivePage(newPage.id);
 
       const prefs = buildPreferencesSnapshot(get());
       await enqueueWrite(async () => {
         await repository.savePage(newPage);
+        await repository.savePreferences(prefs);
+      });
+    },
+
+    duplicatePage: async (pageId) => {
+      if (!get().pages.some((p) => p.id === pageId)) return;
+
+      await writeChain;
+      const postWriteState = get();
+      if (!postWriteState.pages.some((p) => p.id === pageId)) return;
+
+      const sourceStrokes =
+        pageId === postWriteState.activePageId && !postWriteState.isLoadingPage
+          ? postWriteState.strokes
+          : await repository.loadPageStrokes(pageId);
+
+      const latestState = get();
+      const sourcePage = latestState.pages.find((p) => p.id === pageId);
+      if (!sourcePage) return;
+
+      // Invalidate any overlapping switchPage load before promoting the duplicated page
+      activeSwitchRequestId += 1;
+
+      const maxOrder = latestState.pages.reduce(
+        (max, page) => Math.max(max, page.order),
+        -1,
+      );
+      const now = Date.now();
+      const duplicatedPage = createDefaultPage(
+        maxOrder + 1,
+        `${sourcePage.title} (副本)`,
+        sourcePage.background,
+        sourcePage.folderId ?? null,
+      );
+
+      const clonedStrokes: Stroke[] = sourceStrokes.map((st, idx) => ({
+        ...st,
+        id: crypto.randomUUID(),
+        pageId: duplicatedPage.id,
+        points: st.points.map((pt) => ({ ...pt })),
+        style: { ...st.style },
+        bbox: { ...st.bbox },
+        createdAt: now + idx,
+        ...(st.textAnnotation
+          ? { textAnnotation: { ...st.textAnnotation } }
+          : {}),
+      }));
+
+      set({
+        pages: [...latestState.pages, duplicatedPage],
+        activePageId: duplicatedPage.id,
+        isLoadingPage: false,
+        strokes: clonedStrokes,
+        canUndo: historyManager.canUndo(duplicatedPage.id),
+        canRedo: historyManager.canRedo(duplicatedPage.id),
+      });
+      useAiTraceStore.getState().syncActivePage(duplicatedPage.id);
+
+      const prefs = buildPreferencesSnapshot(get());
+      await enqueueWrite(async () => {
+        await repository.importPagesWithStrokes([
+          { page: duplicatedPage, strokes: clonedStrokes },
+        ]);
         await repository.savePreferences(prefs);
       });
     },
@@ -482,6 +799,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canUndo: historyManager.canUndo(pageId),
         canRedo: historyManager.canRedo(pageId),
       });
+      useAiTraceStore.getState().syncActivePage(pageId);
 
       persistPreferences();
 
@@ -564,6 +882,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canUndo: historyManager.canUndo(nextActiveId),
         canRedo: historyManager.canRedo(nextActiveId),
       });
+      useAiTraceStore.getState().removePageData(pageId, nextActiveId);
 
       const prefs = buildPreferencesSnapshot(get());
       await enqueueWrite(async () => {
@@ -581,6 +900,83 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
             canRedo: historyManager.canRedo(nextActiveId),
           });
         }
+      }
+    },
+
+    importWorkspacePages: async (entries, importedFolders = []) => {
+      if (entries.length === 0) return 0;
+      await writeChain;
+
+      const state = get();
+      let maxFolderOrder = state.folders.reduce(
+        (max, f) => Math.max(max, f.order),
+        -1,
+      );
+      const normalizedFolders = importedFolders.map((folder) => {
+        maxFolderOrder += 1;
+        return { ...folder, order: maxFolderOrder };
+      });
+
+      let maxOrder = state.pages.reduce((max, p) => Math.max(max, p.order), -1);
+      const normalizedEntries = entries.map((entry) => {
+        maxOrder += 1;
+        return {
+          page: { ...entry.page, order: maxOrder },
+          strokes: entry.strokes,
+        };
+      });
+
+      const firstImported = normalizedEntries[0]!;
+      const nextFolders = [...state.folders, ...normalizedFolders];
+      const nextPages = [
+        ...state.pages,
+        ...normalizedEntries.map((item) => item.page),
+      ];
+
+      set({
+        folders: nextFolders,
+        pages: nextPages,
+        activePageId: firstImported.page.id,
+        strokes: [...firstImported.strokes],
+        canUndo: historyManager.canUndo(firstImported.page.id),
+        canRedo: historyManager.canRedo(firstImported.page.id),
+      });
+      useAiTraceStore.getState().syncActivePage(firstImported.page.id);
+
+      const prefs = buildPreferencesSnapshot(get());
+      await enqueueWrite(async () => {
+        await repository.importPagesWithStrokes(normalizedEntries, normalizedFolders);
+        await repository.savePreferences(prefs);
+      });
+
+      return normalizedEntries.length;
+    },
+
+    loadPageStrokesSnapshot: async (pageId) => {
+      const state = get();
+      if (pageId === state.activePageId) {
+        return state.strokes;
+      }
+      try {
+        await writeChain;
+        return await repository.loadPageStrokes(pageId);
+      } catch {
+        return [];
+      }
+    },
+
+    loadAllPagesStrokesForPreview: async () => {
+      try {
+        await writeChain;
+        const grouped = await repository.loadAllStrokesGroupedByPage();
+        const state = get();
+        if (state.activePageId) {
+          grouped[state.activePageId] = [...state.strokes];
+        }
+        return grouped;
+      } catch {
+        const state = get();
+        return state.activePageId ? { [state.activePageId]: [...state.strokes] } : {};
       }
     },
   };

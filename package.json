@@ -1,8 +1,8 @@
 {
   "name": "tracemind",
   "private": true,
-  "version": "0.1.0",
-  "description": "TraceMind - AI interactive scanning and tracing drawing board (Phase 1: Core Canvas & State Management)",
+  "version": "1.0.1",
+  "description": "TraceMind - AI visual Q&A, coordinate-aligned tracing, and local note export canvas",
   "type": "module",
   "scripts": {
     "dev": "vite",

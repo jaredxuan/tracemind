@@ -11,6 +11,10 @@ import {
   type StrokeStyle,
   PEN_HIGHLIGHTER_DEFAULT_OPACITY,
 } from '../core/canvas/index.ts';
+import {
+  computeGridMetrics,
+  drawReferenceRulerGrid,
+} from '../core/vision/index.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
 
 interface CursorPreview {
@@ -51,6 +55,9 @@ export function CanvasViewport() {
   const pages = useCanvasStore((s) => s.pages);
   const activePageId = useCanvasStore((s) => s.activePageId);
   const strokes = useCanvasStore((s) => s.strokes);
+  const showReferenceGrid = useCanvasStore((s) => s.showReferenceGrid);
+  const pressureSensitivity = useCanvasStore((s) => s.pressureSensitivity);
+  const strokeSmoothing = useCanvasStore((s) => s.strokeSmoothing);
 
   const commitStroke = useCanvasStore((s) => s.commitStroke);
   const eraseStrokesByIds = useCanvasStore((s) => s.eraseStrokesByIds);
@@ -109,7 +116,11 @@ export function CanvasViewport() {
     const ctx = syncCanvasResolution(canvas, width, height, dpr);
     if (!ctx) return;
     drawPaperBackground(ctx, width, height, paperBackground, theme);
-  }, [paperBackground, theme]);
+    if (showReferenceGrid) {
+      const metrics = computeGridMetrics(width, height);
+      drawReferenceRulerGrid(ctx, metrics, theme, { transparentBackground: true });
+    }
+  }, [paperBackground, showReferenceGrid, theme]);
 
   const redrawCommitted = useCallback(() => {
     const canvas = committedCanvasRef.current;
@@ -136,6 +147,21 @@ export function CanvasViewport() {
     ctx.clearRect(0, 0, width, height);
   }, []);
 
+  const redrawBackgroundRef = useRef(redrawBackground);
+  const redrawCommittedRef = useRef(redrawCommitted);
+  const clearLiveLayerRef = useRef(clearLiveLayer);
+  redrawBackgroundRef.current = redrawBackground;
+  redrawCommittedRef.current = redrawCommitted;
+  clearLiveLayerRef.current = clearLiveLayer;
+
+  useEffect(() => {
+    processorRef.current.updateOptions({
+      pressureSensitivity,
+      penPressureSmoothing: strokeSmoothing,
+      velocityPressureSmoothing: Math.max(0.15, Math.min(0.85, 0.85 - strokeSmoothing * 0.5)),
+    });
+  }, [pressureSensitivity, strokeSmoothing]);
+
   const scheduleLiveRedraw = useCallback(() => {
     if (rafIdRef.current !== null) {
       return;
@@ -158,7 +184,7 @@ export function CanvasViewport() {
     });
   }, [activeStrokeStyle, theme]);
 
-  // Observe viewport resizing and DPR changes
+  // Observe viewport resizing and DPR changes without re-subscribing on every stroke commit
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -174,9 +200,9 @@ export function CanvasViewport() {
         width: Math.max(1, Math.round(rect.width)),
         height: Math.max(1, Math.round(rect.height)),
       });
-      redrawBackground();
-      redrawCommitted();
-      clearLiveLayer();
+      redrawBackgroundRef.current();
+      redrawCommittedRef.current();
+      clearLiveLayerRef.current();
     };
 
     handleResize();
@@ -189,7 +215,7 @@ export function CanvasViewport() {
       observer.disconnect();
       window.removeEventListener('resize', handleResize);
     };
-  }, [redrawBackground, redrawCommitted, clearLiveLayer, setViewportSize]);
+  }, [setViewportSize]);
 
   useEffect(() => {
     redrawBackground();

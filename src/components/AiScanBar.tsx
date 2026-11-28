@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Loader2, Settings, Sparkles, X } from 'lucide-react';
+import { Loader2, Sparkles, X } from 'lucide-react';
 import {
   ANALYSIS_MODE_META,
   ANALYSIS_MODE_ORDER,
-  loadProviderConfig,
 } from '../core/ai/index.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
@@ -15,36 +13,20 @@ export function AiScanBar() {
   const viewportSize = useCanvasStore((s) => s.viewportSize);
   const theme = useCanvasStore((s) => s.theme);
 
-  const providersList = useAiTraceStore((s) => s.providersList);
-  const activeProvider = useAiTraceStore((s) => s.activeProvider);
   const activeProviderLabel = useAiTraceStore((s) => s.activeProviderLabel);
+  const model = useAiTraceStore((s) => s.model);
   const analysisMode = useAiTraceStore((s) => s.analysisMode);
   const isConfigured = useAiTraceStore((s) => s.isConfigured);
   const supportsVision = useAiTraceStore((s) => s.supportsVision);
   const scanStatus = useAiTraceStore((s) => s.scanStatus);
 
   const setAnalysisMode = useAiTraceStore((s) => s.setAnalysisMode);
-  const setActiveProvider = useAiTraceStore((s) => s.setActiveProvider);
   const openSettings = useAiTraceStore((s) => s.openSettings);
   const runScan = useAiTraceStore((s) => s.runScan);
   const cancelScan = useAiTraceStore((s) => s.cancelScan);
 
-  const [isProviderMenuOpen, setIsProviderMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-
   const isScanning = scanStatus === 'scanning';
   const modeMeta = ANALYSIS_MODE_META[analysisMode];
-
-  useEffect(() => {
-    if (!isProviderMenuOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setIsProviderMenuOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    return () => window.removeEventListener('pointerdown', handlePointerDown);
-  }, [isProviderMenuOpen]);
 
   const handleScanClick = () => {
     if (isScanning) {
@@ -123,104 +105,39 @@ export function AiScanBar() {
           )}
         </button>
 
-        {/* Quick Provider Switcher & Settings */}
-        <div ref={menuRef} className="relative flex items-center gap-0.5">
-          <button
-            type="button"
-            data-testid="provider-quick-switcher"
-            title={`当前服务商: ${activeProviderLabel}${!supportsVision ? '（纯文本）' : ''}`}
-            onClick={() => setIsProviderMenuOpen((prev) => !prev)}
-            className="hidden sm:flex items-center gap-1 h-7 px-2 rounded-xl text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors"
+        {/* Lightweight Current Model Status Pill -> Opens Unified Settings Modal (Tab A) */}
+        <button
+          type="button"
+          data-testid="model-status-pill"
+          title={`当前模型：${activeProviderLabel} · ${model}（点击进入 AI 模型与接口设置）`}
+          onClick={() => openSettings(undefined, 'ai')}
+          className="flex items-center gap-1.5 h-7 px-2.5 rounded-xl text-[11px] font-medium text-zinc-700 bg-zinc-100/80 hover:bg-zinc-200/80 dark:text-zinc-200 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/80 transition-colors max-w-44"
+        >
+          <span
+            data-testid="api-key-indicator"
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
+            }`}
+          />
+          <span
+            data-testid="active-provider-badge"
+            className="truncate"
           >
-            <span
-              data-testid="api-key-indicator"
-              className={`w-1.5 h-1.5 rounded-full ${
-                isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
-              }`}
-            />
-            <span data-testid="active-provider-badge" className="max-w-16 truncate">
-              {activeProviderLabel}
-            </span>
-            <ChevronDown className="w-3 h-3 text-zinc-400" />
-          </button>
-
-          <button
-            type="button"
-            data-testid="api-settings-trigger"
-            title="AI 模型服务商与接口设置"
-            aria-label="AI 接口设置"
-            onClick={() => {
-              setIsProviderMenuOpen(false);
-              openSettings();
-            }}
-            className="w-7 h-7 rounded-xl flex items-center justify-center text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors shrink-0"
+            {activeProviderLabel}
+          </span>
+          <span className="hidden xl:inline text-[10px] font-mono text-zinc-400 truncate max-w-20">
+            {model}
+          </span>
+          <span
+            className={`hidden sm:inline text-[9px] px-1 py-0.5 rounded font-medium shrink-0 ${
+              supportsVision
+                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+            }`}
           >
-            <Settings className="w-3.5 h-3.5" />
-          </button>
-
-          {isProviderMenuOpen && (
-            <div
-              data-testid="provider-quick-menu"
-              className="absolute right-0 top-full mt-2 w-60 rounded-2xl border border-zinc-200/90 bg-white/95 p-2 shadow-xl shadow-zinc-900/10 backdrop-blur-xl dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:shadow-black/50 z-40"
-            >
-              <div className="px-2 py-1 text-[10px] font-medium text-zinc-400 dark:text-zinc-500">
-                快速切换模型服务商
-              </div>
-              <div className="max-h-64 overflow-y-auto space-y-0.5 mt-1">
-                {providersList.map((item) => {
-                  const cfg = loadProviderConfig(item.id);
-                  const isActive = item.id === activeProvider;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`quick-provider-${item.id}`}
-                      onClick={() => {
-                        setIsProviderMenuOpen(false);
-                        if (cfg.isConfigured) {
-                          setActiveProvider(item.id);
-                        } else {
-                          openSettings(item.id);
-                        }
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-colors ${
-                        isActive
-                          ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                          : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 truncate">
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            cfg.isConfigured ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'
-                          }`}
-                        />
-                        <span className="truncate font-medium">{item.shortName}</span>
-                      </span>
-                      <span className="text-[10px] opacity-70 shrink-0">
-                        {cfg.isConfigured
-                          ? cfg.supportsVision
-                            ? '识图'
-                            : '纯文本'
-                          : '去配置'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsProviderMenuOpen(false);
-                  openSettings();
-                }}
-                className="mt-1.5 w-full text-center py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 transition-colors"
-              >
-                管理 / 自定义服务商...
-              </button>
-            </div>
-          )}
-        </div>
+            {supportsVision ? '识图' : '文本'}
+          </span>
+        </button>
       </div>
 
       <SaveStatusIndicator />

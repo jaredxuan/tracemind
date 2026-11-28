@@ -259,6 +259,44 @@ export function isOfficialDeepSeekEndpoint(endpoint: string): boolean {
   }
 }
 
+export function isOfficialGeminiEndpoint(endpoint: string): boolean {
+  if (!endpoint.trim()) return true;
+  try {
+    const parsed = new URL(endpoint);
+    return parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com';
+  } catch {
+    return endpoint.toLowerCase().includes('generativelanguage.googleapis.com');
+  }
+}
+
+const OFFICIAL_SK_PROVIDER_HOSTS: Readonly<Record<string, string>> = {
+  deepseek: 'deepseek.com',
+  openai: 'api.openai.com',
+  siliconflow: 'siliconflow.cn',
+  openrouter: 'openrouter.ai',
+  moonshot: 'moonshot.cn',
+  qwen: 'aliyuncs.com',
+};
+
+export function isOfficialProviderEndpoint(
+  providerId: AiProviderId,
+  endpoint: string,
+): boolean {
+  const expectedDomain = OFFICIAL_SK_PROVIDER_HOSTS[providerId];
+  if (!expectedDomain) {
+    return false;
+  }
+  if (!endpoint.trim()) {
+    return true;
+  }
+  try {
+    const host = new URL(endpoint).hostname.toLowerCase();
+    return host === expectedDomain || host.endsWith(`.${expectedDomain}`);
+  } catch {
+    return endpoint.toLowerCase().includes(expectedDomain);
+  }
+}
+
 export function validateGeminiApiKey(rawKey: string): ApiKeyValidationResult {
   const normalizedKey = rawKey.trim();
   if (!normalizedKey) {
@@ -298,11 +336,7 @@ export function validateOpenAiCompatibleKey(
 
   const requireSkPrefix =
     isOfficialDeepSeekEndpoint(endpoint) ||
-    providerId === 'openai' ||
-    providerId === 'siliconflow' ||
-    providerId === 'openrouter' ||
-    providerId === 'moonshot' ||
-    providerId === 'qwen';
+    isOfficialProviderEndpoint(providerId, endpoint);
 
   if (requireSkPrefix) {
     if (!SK_KEY_PATTERN.test(normalizedKey)) {
@@ -315,7 +349,7 @@ export function validateOpenAiCompatibleKey(
     return { valid: true, normalizedKey };
   }
 
-  // Zhipu GLM uses `id.secret`, local/custom providers may use arbitrary tokens
+  // Zhipu GLM (`id.secret`), custom proxy relays, or local providers may use arbitrary tokens
   if (normalizedKey.length < 8) {
     return {
       valid: false,
@@ -335,12 +369,30 @@ export function validateApiKeyForProvider(
 ): ApiKeyValidationResult {
   const desc = resolveProviderDescriptor(provider);
   const protocol = protocolOverride ?? desc.protocol;
+  const resolvedEndpoint = endpoint ?? desc.defaultEndpoint;
   if (protocol === 'gemini-native') {
-    return validateGeminiApiKey(rawKey);
+    if (isOfficialGeminiEndpoint(resolvedEndpoint)) {
+      return validateGeminiApiKey(rawKey);
+    }
+    // Custom Gemini proxy / relay endpoints may use non-AIza bearer/proxy keys or optional localhost keys
+    const trimmed = rawKey.trim();
+    if (!trimmed && isLocalhostUrl(resolvedEndpoint)) {
+      return { valid: true, normalizedKey: '' };
+    }
+    if (!trimmed) {
+      return { valid: false, normalizedKey: '', error: '请输入 API Key' };
+    }
+    if (/\s/.test(trimmed)) {
+      return { valid: false, normalizedKey: trimmed, error: 'API Key 不能包含空格或换行符' };
+    }
+    if (trimmed.length < 8) {
+      return { valid: false, normalizedKey: trimmed, error: 'API Key 长度过短（至少 8 个字符）' };
+    }
+    return { valid: true, normalizedKey: trimmed };
   }
   return validateOpenAiCompatibleKey(
     rawKey,
-    endpoint ?? desc.defaultEndpoint,
+    resolvedEndpoint,
     provider,
   );
 }

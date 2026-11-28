@@ -39,7 +39,7 @@ function createSampleSummary() {
 }
 
 describe('DeepSeek / OpenAI-compatible settings validation', () => {
-  it('enforces sk- prefix on official DeepSeek endpoints and allows custom tokens on custom hosts', () => {
+  it('enforces sk- prefix on official DeepSeek endpoints and allows custom tokens on proxy/custom hosts', () => {
     expect(validateOpenAiCompatibleKey('bad-key', DEFAULT_DEEPSEEK_ENDPOINT).valid).toBe(false);
     expect(
       validateOpenAiCompatibleKey('sk-test-placeholder-0000000000000000', DEFAULT_DEEPSEEK_ENDPOINT)
@@ -48,6 +48,14 @@ describe('DeepSeek / OpenAI-compatible settings validation', () => {
     expect(
       validateOpenAiCompatibleKey('custom-local-token-1234', 'http://localhost:11434/v1/chat/completions')
         .valid,
+    ).toBe(true);
+    // Built-in provider pointed at a third-party proxy allows custom relay tokens
+    expect(
+      validateOpenAiCompatibleKey(
+        'relay-token-abcdef12',
+        'https://my-relay.example.com/v1/chat/completions',
+        'openai',
+      ).valid,
     ).toBe(true);
   });
 
@@ -156,9 +164,9 @@ describe('analyzeCanvasWithOpenAiCompatible', () => {
     expect(result.tracePaths).toHaveLength(2);
   });
 
-  it('maps HTTP 401/402/429 errors to structured AiClientError', async () => {
+  it('maps HTTP 401/402/429 errors to structured AiClientError codes', async () => {
     const summary = createSampleSummary();
-    const failFetch = vi.fn<typeof fetch>().mockResolvedValue(
+    const fail401Fetch = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(JSON.stringify({ error: { message: 'Authentication Fails' } }), {
         status: 401,
       }),
@@ -169,8 +177,32 @@ describe('analyzeCanvasWithOpenAiCompatible', () => {
         summary,
         mode: 'art-redline',
         apiKey: 'sk-test-placeholder-0000000000000000',
-        fetchFn: failFetch,
+        fetchFn: fail401Fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', status: 401 });
+
+    const fail402Fetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ error: { message: 'Insufficient Balance' } }), {
+        status: 402,
+      }),
+    );
+
+    await expect(
+      analyzeCanvasWithOpenAiCompatible({
+        summary,
+        mode: 'qa-annotate',
+        apiKey: 'sk-test-placeholder-0000000000000000',
+        fetchFn: fail402Fetch,
       }),
     ).rejects.toBeInstanceOf(AiClientError);
+
+    await expect(
+      analyzeCanvasWithOpenAiCompatible({
+        summary,
+        mode: 'qa-annotate',
+        apiKey: 'sk-test-placeholder-0000000000000000',
+        fetchFn: fail402Fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'INSUFFICIENT_BALANCE', status: 402 });
   });
 });

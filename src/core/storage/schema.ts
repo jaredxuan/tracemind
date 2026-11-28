@@ -1,16 +1,21 @@
-import type { DrawTool, ThemeMode, ToolSizes } from '../canvas/types.ts';
+import type { DrawTool, PaperBackground, ThemeMode, ToolSizes } from '../canvas/types.ts';
 
 export const DB_NAME = 'tracemind-db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 export const STORE_PAGES = 'pages';
+export const STORE_FOLDERS = 'folders';
 export const STORE_STROKES = 'strokes';
 export const STORE_META = 'meta';
 
 export const INDEX_PAGES_BY_ORDER = 'by_order';
+export const INDEX_FOLDERS_BY_ORDER = 'by_order';
 export const INDEX_STROKES_BY_PAGE_ID = 'by_pageId';
 
 export const META_KEY_PREFERENCES = 'workspace_preferences';
+export const META_KEY_FOLDERS = 'workspace_folders';
+
+export type NewPageBackgroundMode = 'inherit' | PaperBackground;
 
 export interface MetaRecord<T = unknown> {
   readonly key: string;
@@ -24,4 +29,9 @@ export interface WorkspacePreferences {
   readonly penColor: string;
   readonly highlighterColor: string;
   readonly toolSizes: ToolSizes;
+  readonly showReferenceGrid?: boolean;
+  readonly pressureSensitivity?: boolean;
+  readonly strokeSmoothing?: number;
+  readonly confirmBeforeClear?: boolean;
+  readonly defaultNewPageBackground?: NewPageBackgroundMode;
 }

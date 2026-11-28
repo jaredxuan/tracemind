@@ -103,8 +103,15 @@ export function buildOpenAiCompatibleRequestBody(options: {
   }
 
   const { systemPrompt, userPrompt } = buildDeepSeekPrompts(options.summary, options.mode);
+  const endpointLower = (options.endpoint ?? '').toLowerCase();
   const includeJsonObjectFormat =
-    !options.endpoint || isOfficialDeepSeekEndpoint(options.endpoint);
+    !options.endpoint ||
+    isOfficialDeepSeekEndpoint(options.endpoint) ||
+    endpointLower.includes('api.openai.com') ||
+    endpointLower.includes('siliconflow.cn') ||
+    endpointLower.includes('openrouter.ai') ||
+    endpointLower.includes('moonshot.cn') ||
+    endpointLower.includes('dashscope.aliyuncs.com');
 
   return {
     model: options.model,

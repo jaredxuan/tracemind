@@ -5,9 +5,10 @@ import {
   parseStructuredScanJson,
 } from './responseParser.ts';
 import {
+  isOfficialGeminiEndpoint,
   loadStoredApiKey,
   loadStoredModel,
-  validateGeminiApiKey,
+  validateApiKeyForProvider,
 } from './settings.ts';
 import {
   AiClientError,
@@ -207,28 +208,32 @@ export async function analyzeCanvasWithGemini(
   options: AnalyzeCanvasOptions,
 ): Promise<GeminiScanResult> {
   const providerId = options.providerId ?? 'gemini';
-  const rawKey = options.apiKey ?? loadStoredApiKey(providerId);
-  if (!rawKey.trim()) {
-    throw new GeminiApiError(
-      'MISSING_API_KEY',
-      '请先在右上角 API 设置中填入您的 Gemini API Key',
-    );
-  }
-
-  const keyCheck = validateGeminiApiKey(rawKey);
+  const baseUrl = (options.endpointBase ?? GEMINI_API_BASE_URL).replace(/\/+$/, '');
+  const rawKey = options.apiKey !== undefined ? options.apiKey : loadStoredApiKey(providerId);
+  const keyCheck = validateApiKeyForProvider(
+    providerId,
+    rawKey,
+    baseUrl,
+    'gemini-native',
+  );
   if (!keyCheck.valid) {
+    const code = !rawKey.trim() ? 'MISSING_API_KEY' : 'INVALID_API_KEY';
     throw new GeminiApiError(
-      'INVALID_API_KEY',
-      keyCheck.error ?? 'Gemini API Key 格式无效',
+      code,
+      !rawKey.trim()
+        ? '请先在右上角 API 设置中填入您的 Gemini API Key'
+        : (keyCheck.error ?? 'Gemini API Key 格式无效'),
     );
   }
 
   const model =
     (options.model ?? loadStoredModel(providerId)).trim() || DEFAULT_GEMINI_MODEL;
-  const baseUrl = (options.endpointBase ?? GEMINI_API_BASE_URL).replace(/\/+$/, '');
-  const endpoint = `${baseUrl}/${encodeURIComponent(
-    model,
-  )}:generateContent?key=${encodeURIComponent(keyCheck.normalizedKey)}`;
+  const officialGemini = isOfficialGeminiEndpoint(baseUrl);
+  const endpoint = keyCheck.normalizedKey && officialGemini
+    ? `${baseUrl}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(
+        keyCheck.normalizedKey,
+      )}`
+    : `${baseUrl}/${encodeURIComponent(model)}:generateContent`;
   const body = buildGeminiRequestBody(
     options.snapshot,
     options.mode,
@@ -255,11 +260,16 @@ export async function analyzeCanvasWithGemini(
   const fetchImpl = options.fetchFn ?? globalThis.fetch.bind(globalThis);
 
   try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (keyCheck.normalizedKey) {
+      headers['x-goog-api-key'] = keyCheck.normalizedKey;
+    }
+
     const response = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify(body),
       signal: controller.signal,
     });

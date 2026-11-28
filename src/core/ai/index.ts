@@ -43,6 +43,8 @@ export {
   clearStoredApiKey,
   deleteCustomProvider,
   isOfficialDeepSeekEndpoint,
+  isOfficialGeminiEndpoint,
+  isOfficialProviderEndpoint,
   listAllProviders,
   loadActiveProvider,
   loadCustomProviders,
@@ -99,6 +101,15 @@ export {
 } from './openAiCompatibleClient.ts';
 
 export {
+  clampTraceLabelCoordinates,
   convertTraceToCanvasStrokes,
+  estimateTextLabelHalfExtents,
+  type ClampedLabelPosition,
   type ConvertTraceToStrokesOptions,
 } from './commitToCanvas.ts';
+
+export {
+  testAiProviderConnection,
+  type TestAiConnectionOptions,
+  type TestAiConnectionResult,
+} from './connectivity.ts';

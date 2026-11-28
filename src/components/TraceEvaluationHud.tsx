@@ -45,7 +45,6 @@ function resolveScoreBadge(score: number): {
 export function TraceEvaluationHud() {
   const activePageId = useCanvasStore((s) => s.activePageId);
   const strokes = useCanvasStore((s) => s.strokes);
-  const viewportSize = useCanvasStore((s) => s.viewportSize);
 
   const sessionsByPage = useAiTraceStore((s) => s.sessionsByPage);
   const practiceModeEnabled = useAiTraceStore((s) => s.practiceModeEnabled);
@@ -75,36 +74,31 @@ export function TraceEvaluationHud() {
 
   // Evaluate Chamfer distance & deviations whenever newly drawn practice strokes change
   useEffect(() => {
-    if (!session || !practiceModeEnabled) {
+    if (!session || !practiceModeEnabled || referencePoints.length === 0) {
       setEvaluationResult(null);
       return;
     }
 
-    const scaleX =
-      viewportSize.width > 0 ? session.snapshotWidth / viewportSize.width : 1;
-    const scaleY =
-      viewportSize.height > 0 ? session.snapshotHeight / viewportSize.height : 1;
-
-    const userGroups = resampleUserStrokes(practiceStrokes, 6, scaleX, scaleY);
+    const userGroups = resampleUserStrokes(practiceStrokes, 6, 1, 1);
     const result = evaluateSampledPointSets(userGroups, referencePoints, {
       deviationThresholdPx,
     });
 
     setEvaluationResult(result);
-    if (result.deviatedSegments.length === 0 && highlightDeviations) {
+    if (
+      result.deviatedSegments.length === 0 &&
+      useAiTraceStore.getState().highlightDeviations
+    ) {
       setHighlightDeviations(false);
     }
   }, [
     deviationThresholdPx,
-    highlightDeviations,
     practiceModeEnabled,
     practiceStrokes,
     referencePoints,
     session,
     setEvaluationResult,
     setHighlightDeviations,
-    viewportSize.height,
-    viewportSize.width,
   ]);
 
   if (!session) {
@@ -182,6 +176,13 @@ export function TraceEvaluationHud() {
         <p className="mt-2.5 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
           临摹评分已暂停。开启“练习中”后，新画笔迹将实时计算与参考轨迹的契合度。
         </p>
+      ) : referencePoints.length === 0 ? (
+        <div
+          data-testid="practice-no-paths-state"
+          className="mt-3 rounded-xl bg-zinc-100/80 dark:bg-zinc-800/60 px-3 py-2.5 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300"
+        >
+          本次结果仅包含文字标签（无几何参考线），可直接点击右侧“确认写入笔记”。
+        </div>
       ) : !hasUserStrokes ? (
         <div
           data-testid="practice-waiting-state"
@@ -275,6 +276,14 @@ export function TraceEvaluationHud() {
                 <Highlighter className="w-3 h-3" />
                 <span>{highlightDeviations ? '正在闪烁提示 · 点击关闭' : '高亮偏离段'}</span>
               </button>
+            </div>
+          ) : (evaluationResult?.coverageRatio ?? 0) < 0.75 || score < 60 ? (
+            <div
+              data-testid="partial-coverage-badge"
+              className="flex items-center gap-1.5 rounded-xl bg-sky-50/85 dark:bg-sky-950/35 px-2.5 py-2 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+            >
+              <Target className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+              <span>已画部分贴合参考线，请继续完成其余笔画</span>
             </div>
           ) : (
             <div

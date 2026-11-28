@@ -50,11 +50,21 @@ export interface Stroke {
   readonly textAnnotation?: TextAnnotationData;
 }
 
+export interface FolderDocument {
+  readonly id: string;
+  readonly name: string;
+  readonly order: number;
+  readonly isExpanded?: boolean;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 export interface PageDocument {
   readonly id: string;
   readonly title: string;
   readonly order: number;
   readonly background: PaperBackground;
+  readonly folderId?: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }

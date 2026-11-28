@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { ANALYSIS_MODE_META, computeTotalTraceSteps } from '../core/ai/index.ts';
+import {
+  ANALYSIS_MODE_META,
+  clampTraceLabelCoordinates,
+  computeTotalTraceSteps,
+} from '../core/ai/index.ts';
 import { resolveStrokeDisplayColor } from '../core/canvas/index.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
@@ -21,10 +25,12 @@ function measureSvgPathLength(pathEl: SVGPathElement | null): number {
 export function TraceLayer() {
   const activePageId = useCanvasStore((s) => s.activePageId);
   const theme = useCanvasStore((s) => s.theme);
+  const viewportSize = useCanvasStore((s) => s.viewportSize);
 
   const sessionsByPage = useAiTraceStore((s) => s.sessionsByPage);
   const traceVisible = useAiTraceStore((s) => s.traceVisible);
   const traceOpacity = useAiTraceStore((s) => s.traceOpacity);
+  const tracePlaybackSpeed = useAiTraceStore((s) => s.tracePlaybackSpeed);
   const isPlaying = useAiTraceStore((s) => s.isPlaying);
   const currentStepIndex = useAiTraceStore((s) => s.currentStepIndex);
   const playbackRevision = useAiTraceStore((s) => s.playbackRevision);
@@ -32,7 +38,6 @@ export function TraceLayer() {
   const highlightDeviations = useAiTraceStore((s) => s.highlightDeviations);
   const evaluationResult = useAiTraceStore((s) => s.evaluationResult);
   const advanceStep = useAiTraceStore((s) => s.advanceStep);
-  const resetPlaybackForPage = useAiTraceStore((s) => s.resetPlaybackForPage);
 
   const session = sessionsByPage[activePageId];
   const tracePaths = useMemo(
@@ -56,14 +61,6 @@ export function TraceLayer() {
   const lastStepRef = useRef<number>(currentStepIndex);
   const lastPageIdRef = useRef<string>(activePageId);
 
-  useEffect(() => {
-    if (lastPageIdRef.current !== activePageId) {
-      lastPageIdRef.current = activePageId;
-      pausedProgressRef.current = 0;
-      resetPlaybackForPage(activePageId);
-    }
-  }, [activePageId, resetPlaybackForPage]);
-
   // Re-measure path lengths whenever a new scan session arrives
   useLayoutEffect(() => {
     if (!session) {
@@ -75,20 +72,19 @@ export function TraceLayer() {
     );
   }, [session, tracePaths]);
 
-  // Reset sub-stroke progress when step changes or user seeks/replays
+  // Synchronize static stroke-dasharray / stroke-dashoffset and run rAF drawing playback
   useEffect(() => {
     if (
+      lastPageIdRef.current !== activePageId ||
       lastRevisionRef.current !== playbackRevision ||
       lastStepRef.current !== currentStepIndex
     ) {
       pausedProgressRef.current = 0;
+      lastPageIdRef.current = activePageId;
       lastRevisionRef.current = playbackRevision;
       lastStepRef.current = currentStepIndex;
     }
-  }, [currentStepIndex, playbackRevision]);
 
-  // Synchronize static stroke-dasharray / stroke-dashoffset and run rAF drawing playback
-  useEffect(() => {
     if (!session || !traceVisible || totalSteps === 0) {
       return;
     }
@@ -139,13 +135,14 @@ export function TraceLayer() {
     // Label-only step (no accompanying SVG path at this stepIndex): reveal smoothly and advance
     if (!activeEl) {
       hideTip();
+      const labelDelayMs = Math.round(450 / tracePlaybackSpeed);
       const labelOnlyTimer = window.setTimeout(() => {
         advanceStep(totalSteps);
-      }, 450);
+      }, labelDelayMs);
       return () => window.clearTimeout(labelOnlyTimer);
     }
 
-    const durationMs = Math.max(450, Math.min(1650, activeLen * 2.8));
+    const durationMs = Math.max(250, Math.min(2500, activeLen * 2.8)) / tracePlaybackSpeed;
     const startProgress = pausedProgressRef.current;
     let startTimestamp: number | null = null;
     let rafId: number | null = null;
@@ -202,6 +199,7 @@ export function TraceLayer() {
       }
     };
   }, [
+    activePageId,
     advanceStep,
     currentStepIndex,
     isPlaying,
@@ -209,6 +207,7 @@ export function TraceLayer() {
     session,
     totalSteps,
     tracePaths,
+    tracePlaybackSpeed,
     traceVisible,
   ]);
 
@@ -236,6 +235,9 @@ export function TraceLayer() {
 
   const haloStrokeColor = theme === 'dark' ? '#0f1117' : '#fafaf9';
 
+  const svgWidth = Math.max(1, viewportSize.width);
+  const svgHeight = Math.max(1, viewportSize.height);
+
   return (
     <div
       data-testid="trace-layer"
@@ -244,8 +246,7 @@ export function TraceLayer() {
     >
       <svg
         data-testid="trace-layer-svg"
-        viewBox={`0 0 ${session.snapshotWidth} ${session.snapshotHeight}`}
-        preserveAspectRatio="none"
+        viewBox={`0 0 ${svgWidth} ${svgHeight}`}
         className="w-full h-full"
       >
         {traceVisible && (
@@ -282,15 +283,19 @@ export function TraceLayer() {
             {traceLabels.map((label, index) => {
               const isRevealed = label.stepIndex <= currentStepIndex;
               const resolvedColor = resolveStrokeDisplayColor(label.color, theme);
-              const clampedX = Math.max(24, Math.min(session.snapshotWidth - 24, label.x));
-              const clampedY = Math.max(20, Math.min(session.snapshotHeight - 20, label.y));
+              const clamped = clampTraceLabelCoordinates(
+                label.x,
+                label.y,
+                svgWidth,
+                svgHeight,
+              );
 
               return (
                 <text
                   key={label.id}
                   data-testid={`trace-label-${index}`}
-                  x={clampedX}
-                  y={clampedY}
+                  x={clamped.x}
+                  y={clamped.y}
                   fill={resolvedColor}
                   stroke={haloStrokeColor}
                   strokeWidth={Math.max(3, Math.round(label.fontSize * 0.22))}

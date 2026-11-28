@@ -104,6 +104,39 @@ describe('isValidSvgPathData & parseAndValidateGeminiResponse', () => {
     expect(computeTotalTraceSteps(parsed.tracePaths, parsed.traceLabels)).toBe(1);
   });
 
+  it('compacts sparse trailing stepIndex gaps beyond tracePaths.length', () => {
+    const sparsePayload = {
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  diagnosis: '包含跳步索引的标注',
+                  tracePaths: [
+                    { d: 'M 100 100 L 200 200', stepLabel: '第一步' },
+                  ],
+                  traceLabels: [
+                    { text: 'L1', x: 210, y: 200, color: '#10b981', fontSize: 18, stepIndex: 0 },
+                    { text: 'L2', x: 300, y: 250, color: '#10b981', fontSize: 18, stepIndex: 9 },
+                  ],
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const parsed = parseAndValidateGeminiResponse(
+      sparsePayload,
+      'qa-annotate',
+      DEFAULT_GEMINI_MODEL,
+    );
+    expect(parsed.traceLabels.map((l) => l.stepIndex)).toEqual([0, 1]);
+    expect(computeTotalTraceSteps(parsed.tracePaths, parsed.traceLabels)).toBe(2);
+  });
+
   it('throws INVALID_RESPONSE when tracePaths has no valid SVG commands', () => {
     const badPayload = {
       candidates: [

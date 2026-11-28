@@ -14,8 +14,71 @@ export interface ConvertTraceToStrokesOptions {
   readonly snapshotHeight: number;
   readonly viewportWidth: number;
   readonly viewportHeight: number;
+  readonly preserveCoordinateScale?: boolean;
   readonly defaultColor: string;
   readonly createGeometryElement?: (d: string) => SvgGeometryLike | null;
+}
+
+export interface ClampedLabelPosition {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Clamps text label anchor coordinates inside visible canvas margins identically in both
+ * live TraceLayer rendering and committed canvas note strokes.
+ */
+export function clampTraceLabelCoordinates(
+  x: number,
+  y: number,
+  canvasWidth: number,
+  canvasHeight: number,
+): ClampedLabelPosition {
+  const padX = canvasWidth > 48 ? 24 : 0;
+  const padY = canvasHeight > 40 ? 20 : 0;
+  return {
+    x: Math.max(padX, Math.min(canvasWidth - padX, x)),
+    y: Math.max(padY, Math.min(canvasHeight - padY, y)),
+  };
+}
+
+let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+export function estimateTextLabelHalfExtents(
+  text: string,
+  fontSize: number,
+): { readonly halfWidth: number; readonly halfHeight: number } {
+  const halfHeight = Math.max(10, fontSize * 0.62);
+
+  if (typeof document !== 'undefined') {
+    if (cachedMeasureCtx === undefined) {
+      try {
+        cachedMeasureCtx = document.createElement('canvas').getContext('2d');
+      } catch {
+        cachedMeasureCtx = null;
+      }
+    }
+    if (cachedMeasureCtx) {
+      cachedMeasureCtx.font = `600 ${fontSize}px "Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif`;
+      const measuredWidth = cachedMeasureCtx.measureText(text).width;
+      if (Number.isFinite(measuredWidth) && measuredWidth > 0) {
+        return {
+          halfWidth: Math.max(14, measuredWidth * 0.52),
+          halfHeight,
+        };
+      }
+    }
+  }
+
+  // Fallback CJK-aware glyph width estimate for headless Node environments
+  let weightedUnits = 0;
+  for (const ch of text) {
+    weightedUnits += ch.charCodeAt(0) > 0x2e80 ? 1.02 : 0.62;
+  }
+  return {
+    halfWidth: Math.max(14, weightedUnits * fontSize * 0.5),
+    halfHeight,
+  };
 }
 
 /**
@@ -27,8 +90,10 @@ export function convertTraceToCanvasStrokes(
 ): Stroke[] {
   const safeSnapW = Math.max(1, options.snapshotWidth);
   const safeSnapH = Math.max(1, options.snapshotHeight);
-  const scaleX = options.viewportWidth > 0 ? options.viewportWidth / safeSnapW : 1;
-  const scaleY = options.viewportHeight > 0 ? options.viewportHeight / safeSnapH : 1;
+  const targetW = options.viewportWidth > 0 ? options.viewportWidth : safeSnapW;
+  const targetH = options.viewportHeight > 0 ? options.viewportHeight : safeSnapH;
+  const scaleX = options.preserveCoordinateScale ? 1 : targetW / safeSnapW;
+  const scaleY = options.preserveCoordinateScale ? 1 : targetH / safeSnapH;
 
   const baseTimestamp = Date.now();
   const committed: Stroke[] = [];
@@ -70,11 +135,16 @@ export function convertTraceToCanvasStrokes(
   }
 
   for (const label of options.traceLabels) {
-    const cx = label.x * scaleX;
-    const cy = label.y * scaleY;
+    const clamped = clampTraceLabelCoordinates(
+      label.x * scaleX,
+      label.y * scaleY,
+      targetW,
+      targetH,
+    );
+    const cx = clamped.x;
+    const cy = clamped.y;
     const fontSize = Math.max(12, Math.round(label.fontSize * Math.min(scaleX, scaleY)));
-    const halfWidth = Math.max(14, label.text.length * fontSize * 0.45);
-    const halfHeight = Math.max(10, fontSize * 0.6);
+    const { halfWidth, halfHeight } = estimateTextLabelHalfExtents(label.text, fontSize);
 
     const hitPoints: StrokePoint[] = [
       { x: cx - halfWidth, y: cy, pressure: 0.5, t: 0 },

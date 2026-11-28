@@ -164,7 +164,31 @@ export function parseStructuredScanJson(
     });
   });
 
-  if (sanitizedPaths.length === 0 && sanitizedLabels.length === 0) {
+  // Compact sparse stepIndex gaps beyond tracePaths.length so playback does not stall on dead steps
+  const basePostPathStep = sanitizedPaths.length;
+  const sparseTailSteps = Array.from(
+    new Set(
+      sanitizedLabels
+        .filter((lbl) => lbl.stepIndex >= basePostPathStep)
+        .map((lbl) => lbl.stepIndex),
+    ),
+  ).sort((a, b) => a - b);
+
+  const normalizedLabels: TraceLabelItem[] =
+    sparseTailSteps.length > 0
+      ? sanitizedLabels.map((lbl) => {
+          if (lbl.stepIndex < basePostPathStep) {
+            return lbl;
+          }
+          const compactedOffset = sparseTailSteps.indexOf(lbl.stepIndex);
+          return {
+            ...lbl,
+            stepIndex: basePostPathStep + Math.max(0, compactedOffset),
+          };
+        })
+      : sanitizedLabels;
+
+  if (sanitizedPaths.length === 0 && normalizedLabels.length === 0) {
     throw createProviderError(
       'INVALID_RESPONSE',
       'AI 未生成有效的标注路径（tracePaths）或文字标注（traceLabels）',
@@ -179,7 +203,7 @@ export function parseStructuredScanJson(
     model,
     diagnosis,
     tracePaths: sanitizedPaths,
-    traceLabels: sanitizedLabels,
+    traceLabels: normalizedLabels,
   };
 }
 
@@ -204,6 +228,14 @@ export function mapHttpFailureToAiError(
     return createProviderError(
       'UNAUTHORIZED',
       `API Key 无效或鉴权失败（${status}）：${apiErrMsg}`,
+      provider,
+      status,
+    );
+  }
+  if (status === 402) {
+    return createProviderError(
+      'INSUFFICIENT_BALANCE',
+      `账户余额不足或付费额度已耗尽（402），请充值或切换其他模型服务商：${apiErrMsg}`,
       provider,
       status,
     );

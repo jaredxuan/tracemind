@@ -3,7 +3,10 @@ import { hitTestStroke } from '../../canvas/eraser.ts';
 import { AddStrokesCommand, HistoryManager } from '../../canvas/history.ts';
 import type { Point, Stroke } from '../../canvas/types.ts';
 import type { SvgGeometryLike } from '../../evaluation/traceScorer.ts';
-import { convertTraceToCanvasStrokes } from '../commitToCanvas.ts';
+import {
+  clampTraceLabelCoordinates,
+  convertTraceToCanvasStrokes,
+} from '../commitToCanvas.ts';
 
 function mockLineGeometry(d: string): SvgGeometryLike | null {
   const matches = [...d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)];
@@ -73,5 +76,39 @@ describe('convertTraceToCanvasStrokes & AddStrokesCommand', () => {
     const undone = history.undo('page-1', strokes)!;
     expect(undone.strokes).toEqual([]);
     expect(undone.delta.deleteIds).toHaveLength(2);
+  });
+
+  it('clamps near-edge labels consistently and honors preserveCoordinateScale', () => {
+    expect(clampTraceLabelCoordinates(4, 1200, 1000, 800)).toEqual({ x: 24, y: 780 });
+
+    const converted = convertTraceToCanvasStrokes({
+      pageId: 'page-1',
+      tracePaths: [
+        { id: 'p1', d: 'M 100 100 L 200 100', stepLabel: '引线' },
+      ],
+      traceLabels: [
+        {
+          id: 'l-edge',
+          text: '边缘标签',
+          x: 2,
+          y: 5,
+          color: '#10b981',
+          fontSize: 18,
+          stepIndex: 0,
+        },
+      ],
+      snapshotWidth: 1000,
+      snapshotHeight: 800,
+      viewportWidth: 1400,
+      viewportHeight: 900,
+      preserveCoordinateScale: true,
+      defaultColor: '#10b981',
+      createGeometryElement: mockLineGeometry,
+    });
+
+    // Coordinates stay 1:1 (not stretched to 1400/1000) while label clamps inside viewport margin
+    expect(converted[0]?.points[0]?.x).toBe(100);
+    expect(converted[1]?.textAnnotation?.x).toBe(24);
+    expect(converted[1]?.textAnnotation?.y).toBe(20);
   });
 });

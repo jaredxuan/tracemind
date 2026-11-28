@@ -20,6 +20,7 @@ import {
   type AiProviderId,
   type AiScanResult,
   type AnalysisMode,
+  type ProviderConfigSnapshot,
 } from '../core/ai/index.ts';
 import type { Stroke, ThemeMode } from '../core/canvas/index.ts';
 import type { TraceScoreResult } from '../core/evaluation/index.ts';
@@ -64,8 +65,75 @@ export interface SaveProviderSettingsParams {
   readonly isNewCustom?: boolean;
 }
 
+export type TracePlaybackSpeed = 0.5 | 1 | 1.5 | 2;
+export type SettingsModalTab = 'ai' | 'canvas';
+
+export interface PagePracticeState {
+  readonly practiceModeEnabled: boolean;
+  readonly highlightDeviations: boolean;
+  readonly evaluationResult: TraceScoreResult | null;
+}
+
+const DEFAULT_PAGE_PRACTICE_STATE: PagePracticeState = {
+  practiceModeEnabled: false,
+  highlightDeviations: false,
+  evaluationResult: null,
+};
+
+const TRACE_UI_PREFS_STORAGE_KEY = 'tracemind.trace.uiPrefs.v1';
+
+interface StoredTraceUiPrefs {
+  readonly traceOpacity?: number;
+  readonly tracePlaybackSpeed?: TracePlaybackSpeed;
+  readonly deviationThresholdPx?: number;
+}
+
+function loadTraceUiPrefs(): Required<StoredTraceUiPrefs> {
+  const defaults: Required<StoredTraceUiPrefs> = {
+    traceOpacity: 88,
+    tracePlaybackSpeed: 1,
+    deviationThresholdPx: 18,
+  };
+  if (typeof window === 'undefined') {
+    return defaults;
+  }
+  try {
+    const raw = window.localStorage?.getItem(TRACE_UI_PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as StoredTraceUiPrefs;
+    const speed = parsed.tracePlaybackSpeed;
+    return {
+      traceOpacity:
+        typeof parsed.traceOpacity === 'number' && Number.isFinite(parsed.traceOpacity)
+          ? Math.max(0, Math.min(100, parsed.traceOpacity))
+          : defaults.traceOpacity,
+      tracePlaybackSpeed:
+        speed === 0.5 || speed === 1 || speed === 1.5 || speed === 2
+          ? speed
+          : defaults.tracePlaybackSpeed,
+      deviationThresholdPx:
+        typeof parsed.deviationThresholdPx === 'number' &&
+        Number.isFinite(parsed.deviationThresholdPx)
+          ? Math.max(8, Math.min(40, Math.round(parsed.deviationThresholdPx)))
+          : defaults.deviationThresholdPx,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveTraceUiPrefs(prefs: StoredTraceUiPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(TRACE_UI_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota or restricted context
+  }
+}
+
 export interface AiTraceStoreState {
   readonly providersList: readonly AiProviderDescriptor[];
+  readonly providerConfigs: Readonly<Record<string, ProviderConfigSnapshot>>;
   readonly activeProvider: AiProviderId;
   readonly activeProviderLabel: string;
   readonly protocol: AiProtocol;
@@ -79,13 +147,17 @@ export interface AiTraceStoreState {
   readonly userPrompt: string;
 
   readonly isSettingsOpen: boolean;
+  readonly settingsTab: SettingsModalTab;
   readonly settingsTargetProvider: AiProviderId | null;
   readonly scanStatus: ScanStatus;
   readonly scanError: ScanErrorState | null;
 
+  readonly activePageId: string;
   readonly sessionsByPage: Readonly<Record<string, TraceSession>>;
+  readonly practiceByPage: Readonly<Record<string, PagePracticeState>>;
   readonly traceVisible: boolean;
   readonly traceOpacity: number;
+  readonly tracePlaybackSpeed: TracePlaybackSpeed;
   readonly isPlaying: boolean;
   readonly currentStepIndex: number;
   readonly playbackRevision: number;
@@ -99,7 +171,8 @@ export interface AiTraceStoreState {
   setActiveProvider: (provider: AiProviderId) => void;
   setUserPrompt: (prompt: string) => void;
 
-  openSettings: (targetProvider?: AiProviderId) => void;
+  openSettings: (targetProvider?: AiProviderId, tab?: SettingsModalTab) => void;
+  setSettingsTab: (tab: SettingsModalTab) => void;
   closeSettings: () => void;
   saveProviderSettings: (params: SaveProviderSettingsParams) => AiProviderId;
   removeStoredApiKey: (provider?: AiProviderId) => void;
@@ -116,10 +189,14 @@ export interface AiTraceStoreState {
   cancelScan: () => void;
   dismissError: () => void;
   clearPageTrace: (pageId: string) => void;
+  removePageData: (pageId: string, nextActivePageId: string) => void;
+  syncActivePage: (pageId: string) => void;
 
   setTraceVisible: (visible: boolean) => void;
   toggleTraceVisible: () => void;
   setTraceOpacity: (opacity: number) => void;
+  setTracePlaybackSpeed: (speed: TracePlaybackSpeed) => void;
+  setDeviationThresholdPx: (thresholdPx: number) => void;
   setDiagnosisExpanded: (expanded: boolean) => void;
   setPracticeModeEnabled: (enabled: boolean) => void;
   togglePracticeMode: () => void;
@@ -142,9 +219,15 @@ export interface AiTraceStoreState {
 let activeScanController: AbortController | null = null;
 
 function readProviderSummary(provider: AiProviderId) {
-  const cfg = loadProviderConfig(provider);
+  const providersList = listAllProviders();
+  const providerConfigs: Record<string, ProviderConfigSnapshot> = {};
+  for (const item of providersList) {
+    providerConfigs[item.id] = loadProviderConfig(item.id);
+  }
+  const cfg = providerConfigs[provider] ?? loadProviderConfig(provider);
   return {
-    providersList: listAllProviders(),
+    providersList,
+    providerConfigs,
     activeProvider: cfg.provider,
     activeProviderLabel: cfg.descriptor.shortName,
     protocol: cfg.descriptor.protocol,
@@ -159,9 +242,63 @@ function readProviderSummary(provider: AiProviderId) {
 
 const initialProvider = loadActiveProvider();
 const initialSummary = readProviderSummary(initialProvider);
+const initialTracePrefs = loadTraceUiPrefs();
+
+function buildSessionCommitState(
+  state: AiTraceStoreState,
+  session: TraceSession,
+  closeSettings = false,
+): Partial<AiTraceStoreState> {
+  const { pageId } = session;
+  const nextSessions = {
+    ...state.sessionsByPage,
+    [pageId]: session,
+  };
+  const nextPracticeByPage = {
+    ...state.practiceByPage,
+    [pageId]: {
+      practiceModeEnabled:
+        state.practiceByPage[pageId]?.practiceModeEnabled ?? false,
+      highlightDeviations: false,
+      evaluationResult: null,
+    },
+  };
+  const settingsReset = closeSettings
+    ? { isSettingsOpen: false, settingsTargetProvider: null }
+    : {};
+
+  // Preserve foreground activePageId/playback if user switched pages while async scan was in flight
+  const isTargetPageActive = !state.activePageId || state.activePageId === pageId;
+  if (!isTargetPageActive) {
+    return {
+      ...settingsReset,
+      scanStatus: 'success',
+      scanError: null,
+      sessionsByPage: nextSessions,
+      practiceByPage: nextPracticeByPage,
+    };
+  }
+
+  return {
+    ...settingsReset,
+    scanStatus: 'success',
+    scanError: null,
+    activePageId: pageId,
+    sessionsByPage: nextSessions,
+    practiceByPage: nextPracticeByPage,
+    traceVisible: true,
+    isPlaying: true,
+    currentStepIndex: 0,
+    playbackRevision: state.playbackRevision + 1,
+    isDiagnosisExpanded: true,
+    highlightDeviations: false,
+    evaluationResult: null,
+  };
+}
 
 export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
   providersList: initialSummary.providersList,
+  providerConfigs: initialSummary.providerConfigs,
   activeProvider: initialSummary.activeProvider,
   activeProviderLabel: initialSummary.activeProviderLabel,
   protocol: initialSummary.protocol,
@@ -175,20 +312,24 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
   userPrompt: '',
 
   isSettingsOpen: false,
+  settingsTab: 'ai',
   settingsTargetProvider: null,
   scanStatus: 'idle',
   scanError: null,
 
+  activePageId: '',
   sessionsByPage: {},
+  practiceByPage: {},
   traceVisible: true,
-  traceOpacity: 88,
+  traceOpacity: initialTracePrefs.traceOpacity,
+  tracePlaybackSpeed: initialTracePrefs.tracePlaybackSpeed,
   isPlaying: false,
   currentStepIndex: 0,
   playbackRevision: 0,
   isDiagnosisExpanded: true,
   practiceModeEnabled: false,
   highlightDeviations: false,
-  deviationThresholdPx: 18,
+  deviationThresholdPx: initialTracePrefs.deviationThresholdPx,
   evaluationResult: null,
 
   setAnalysisMode: (analysisMode) => set({ analysisMode }),
@@ -203,11 +344,14 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
 
   setUserPrompt: (userPrompt) => set({ userPrompt }),
 
-  openSettings: (targetProvider) =>
+  openSettings: (targetProvider, tab = 'ai') =>
     set({
       isSettingsOpen: true,
+      settingsTab: tab,
       settingsTargetProvider: targetProvider ?? null,
     }),
+
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
 
   closeSettings: () =>
     set({
@@ -289,6 +433,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           needsKeySetup: true,
         },
         isSettingsOpen: true,
+        settingsTab: 'ai',
         settingsTargetProvider: provider,
       });
       return;
@@ -394,21 +539,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
         createdAt: Date.now(),
       };
 
-      set((state) => ({
-        scanStatus: 'success',
-        scanError: null,
-        sessionsByPage: {
-          ...state.sessionsByPage,
-          [pageId]: session,
-        },
-        traceVisible: true,
-        isPlaying: true,
-        currentStepIndex: 0,
-        playbackRevision: state.playbackRevision + 1,
-        isDiagnosisExpanded: true,
-        highlightDeviations: false,
-        evaluationResult: null,
-      }));
+      set((state) => buildSessionCommitState(state, session));
     } catch (error: unknown) {
       if (activeScanController !== controller) {
         return;
@@ -423,7 +554,8 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           error.code === 'MISSING_API_KEY' ||
           error.code === 'INVALID_API_KEY' ||
           error.code === 'INVALID_ENDPOINT' ||
-          error.code === 'UNAUTHORIZED';
+          error.code === 'UNAUTHORIZED' ||
+          error.code === 'INSUFFICIENT_BALANCE';
 
         set({
           scanStatus: 'error',
@@ -622,23 +754,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       createdAt: Date.now(),
     };
 
-    set((state) => ({
-      scanStatus: 'success',
-      scanError: null,
-      isSettingsOpen: false,
-      settingsTargetProvider: null,
-      sessionsByPage: {
-        ...state.sessionsByPage,
-        [pageId]: session,
-      },
-      traceVisible: true,
-      isPlaying: true,
-      currentStepIndex: 0,
-      playbackRevision: state.playbackRevision + 1,
-      isDiagnosisExpanded: true,
-      highlightDeviations: false,
-      evaluationResult: null,
-    }));
+    set((state) => buildSessionCommitState(state, session, true));
   },
 
   dismissError: () => set({ scanError: null, scanStatus: 'idle' }),
@@ -647,13 +763,73 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
     set((state) => {
       const nextSessions = { ...state.sessionsByPage };
       delete nextSessions[pageId];
+      const nextPractice = { ...state.practiceByPage };
+      delete nextPractice[pageId];
       return {
         sessionsByPage: nextSessions,
+        practiceByPage: nextPractice,
+        ...(state.activePageId === pageId || !state.activePageId
+          ? {
+              isPlaying: false,
+              currentStepIndex: 0,
+              scanStatus: 'idle' as const,
+              practiceModeEnabled: false,
+              highlightDeviations: false,
+              evaluationResult: null,
+            }
+          : {}),
+      };
+    }),
+
+  removePageData: (pageId, nextActivePageId) =>
+    set((state) => {
+      const nextSessions = { ...state.sessionsByPage };
+      delete nextSessions[pageId];
+      const nextPractice = { ...state.practiceByPage };
+      delete nextPractice[pageId];
+      const nextPagePractice =
+        nextPractice[nextActivePageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
+      const nextSession = nextSessions[nextActivePageId];
+      const total = nextSession
+        ? computeTotalTraceSteps(
+            nextSession.result.tracePaths,
+            nextSession.result.traceLabels,
+          )
+        : 0;
+      return {
+        activePageId: nextActivePageId,
+        sessionsByPage: nextSessions,
+        practiceByPage: nextPractice,
         isPlaying: false,
-        currentStepIndex: 0,
-        scanStatus: 'idle',
-        highlightDeviations: false,
-        evaluationResult: null,
+        currentStepIndex: total,
+        playbackRevision: state.playbackRevision + 1,
+        practiceModeEnabled: nextPagePractice.practiceModeEnabled,
+        highlightDeviations: nextPagePractice.highlightDeviations,
+        evaluationResult: nextPagePractice.evaluationResult,
+      };
+    }),
+
+  syncActivePage: (pageId) =>
+    set((state) => {
+      if (state.activePageId === pageId) {
+        return state;
+      }
+      const nextPractice = state.practiceByPage[pageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
+      const nextSession = state.sessionsByPage[pageId];
+      const total = nextSession
+        ? computeTotalTraceSteps(
+            nextSession.result.tracePaths,
+            nextSession.result.traceLabels,
+          )
+        : 0;
+      return {
+        activePageId: pageId,
+        isPlaying: false,
+        currentStepIndex: total,
+        playbackRevision: state.playbackRevision + 1,
+        practiceModeEnabled: nextPractice.practiceModeEnabled,
+        highlightDeviations: nextPractice.highlightDeviations,
+        evaluationResult: nextPractice.evaluationResult,
       };
     }),
 
@@ -664,41 +840,116 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       traceVisible: !state.traceVisible,
     })),
 
-  setTraceOpacity: (opacity) =>
-    set({
-      traceOpacity: Math.max(0, Math.min(100, opacity)),
-    }),
+  setTraceOpacity: (opacity) => {
+    const clamped = Math.max(0, Math.min(100, opacity));
+    const state = get();
+    saveTraceUiPrefs({
+      traceOpacity: clamped,
+      tracePlaybackSpeed: state.tracePlaybackSpeed,
+      deviationThresholdPx: state.deviationThresholdPx,
+    });
+    set({ traceOpacity: clamped });
+  },
+
+  setTracePlaybackSpeed: (speed) => {
+    const state = get();
+    saveTraceUiPrefs({
+      traceOpacity: state.traceOpacity,
+      tracePlaybackSpeed: speed,
+      deviationThresholdPx: state.deviationThresholdPx,
+    });
+    set({ tracePlaybackSpeed: speed });
+  },
+
+  setDeviationThresholdPx: (thresholdPx) => {
+    const clamped = Math.max(8, Math.min(40, Math.round(thresholdPx)));
+    const state = get();
+    saveTraceUiPrefs({
+      traceOpacity: state.traceOpacity,
+      tracePlaybackSpeed: state.tracePlaybackSpeed,
+      deviationThresholdPx: clamped,
+    });
+    set({ deviationThresholdPx: clamped });
+  },
 
   setDiagnosisExpanded: (isDiagnosisExpanded) => set({ isDiagnosisExpanded }),
 
   setPracticeModeEnabled: (practiceModeEnabled) =>
-    set((state) => ({
-      practiceModeEnabled,
-      highlightDeviations: practiceModeEnabled ? state.highlightDeviations : false,
-    })),
-
-  togglePracticeMode: () =>
     set((state) => {
-      const next = !state.practiceModeEnabled;
+      const nextHighlight = practiceModeEnabled ? state.highlightDeviations : false;
+      const pageId = state.activePageId;
+      const existing = state.practiceByPage[pageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
       return {
-        practiceModeEnabled: next,
-        highlightDeviations: next ? state.highlightDeviations : false,
+        practiceModeEnabled,
+        highlightDeviations: nextHighlight,
+        ...(pageId
+          ? {
+              practiceByPage: {
+                ...state.practiceByPage,
+                [pageId]: {
+                  ...existing,
+                  practiceModeEnabled,
+                  highlightDeviations: nextHighlight,
+                },
+              },
+            }
+          : {}),
       };
     }),
 
-  setHighlightDeviations: (highlightDeviations) => set({ highlightDeviations }),
+  togglePracticeMode: () => {
+    get().setPracticeModeEnabled(!get().practiceModeEnabled);
+  },
 
-  toggleHighlightDeviations: () =>
-    set((state) => ({
-      highlightDeviations: !state.highlightDeviations,
-    })),
+  setHighlightDeviations: (highlightDeviations) =>
+    set((state) => {
+      const pageId = state.activePageId;
+      const existing = state.practiceByPage[pageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
+      return {
+        highlightDeviations,
+        ...(pageId
+          ? {
+              practiceByPage: {
+                ...state.practiceByPage,
+                [pageId]: {
+                  ...existing,
+                  highlightDeviations,
+                },
+              },
+            }
+          : {}),
+      };
+    }),
 
-  setEvaluationResult: (evaluationResult) => set({ evaluationResult }),
+  toggleHighlightDeviations: () => {
+    get().setHighlightDeviations(!get().highlightDeviations);
+  },
+
+  setEvaluationResult: (evaluationResult) =>
+    set((state) => {
+      const pageId = state.activePageId;
+      const existing = state.practiceByPage[pageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
+      return {
+        evaluationResult,
+        ...(pageId
+          ? {
+              practiceByPage: {
+                ...state.practiceByPage,
+                [pageId]: {
+                  ...existing,
+                  evaluationResult,
+                },
+              },
+            }
+          : {}),
+      };
+    }),
 
   resetPracticeBaseline: (pageId, currentStrokeIds) =>
     set((state) => {
       const session = state.sessionsByPage[pageId];
       if (!session) return state;
+      const existing = state.practiceByPage[pageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
       return {
         sessionsByPage: {
           ...state.sessionsByPage,
@@ -707,8 +958,17 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
             baselineStrokeIds: [...currentStrokeIds],
           },
         },
-        highlightDeviations: false,
-        evaluationResult: null,
+        practiceByPage: {
+          ...state.practiceByPage,
+          [pageId]: {
+            ...existing,
+            highlightDeviations: false,
+            evaluationResult: null,
+          },
+        },
+        ...(state.activePageId === pageId
+          ? { highlightDeviations: false, evaluationResult: null }
+          : {}),
       };
     }),
 

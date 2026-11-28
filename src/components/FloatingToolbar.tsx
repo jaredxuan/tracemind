@@ -55,6 +55,7 @@ export function FloatingToolbar() {
   const strokesCount = useCanvasStore((s) => s.strokes.length);
   const canUndo = useCanvasStore((s) => s.canUndo);
   const canRedo = useCanvasStore((s) => s.canRedo);
+  const confirmBeforeClear = useCanvasStore((s) => s.confirmBeforeClear);
 
   const setTool = useCanvasStore((s) => s.setTool);
   const setActiveColor = useCanvasStore((s) => s.setActiveColor);
@@ -66,6 +67,7 @@ export function FloatingToolbar() {
   const clearCurrentPage = useCanvasStore((s) => s.clearCurrentPage);
 
   const [openPopover, setOpenPopover] = useState<ActivePopover>(null);
+  const [clearArmed, setClearArmed] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   const activePage = useMemo(
@@ -73,6 +75,17 @@ export function FloatingToolbar() {
     [pages, activePageId],
   );
   const currentBackground: PaperBackground = activePage?.background ?? 'dots';
+
+  // Disarm inline clear confirmation automatically after 3 seconds or when strokes become 0
+  useEffect(() => {
+    if (!clearArmed) return;
+    if (strokesCount === 0) {
+      setClearArmed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setClearArmed(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [clearArmed, strokesCount]);
 
   // Close popovers when clicking outside the toolbar
   useEffect(() => {
@@ -320,14 +333,35 @@ export function FloatingToolbar() {
           >
             <Redo2 className="w-4 h-4" />
           </IconButton>
-          <IconButton
-            testId="action-clear"
-            label="清空当前页"
+          <button
+            type="button"
+            data-testid="action-clear"
+            title={
+              clearArmed
+                ? '再次点击确认清空当前页（支持 Ctrl+Z 撤回）'
+                : '清空当前页'
+            }
+            aria-label={clearArmed ? '确认清空当前页' : '清空当前页'}
             disabled={strokesCount === 0}
-            onClick={clearCurrentPage}
+            onClick={() => {
+              if (confirmBeforeClear && !clearArmed) {
+                setClearArmed(true);
+                return;
+              }
+              setClearArmed(false);
+              clearCurrentPage();
+            }}
+            className={`h-8 rounded-xl flex items-center justify-center transition-colors shrink-0 ${
+              strokesCount === 0
+                ? 'w-8 opacity-35 cursor-not-allowed text-zinc-400 dark:text-zinc-600'
+                : clearArmed
+                  ? 'px-2 gap-1 bg-rose-600 text-white text-[11px] font-medium shadow-xs hover:bg-rose-500'
+                  : 'w-8 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white'
+            }`}
           >
-            <Trash2 className="w-4 h-4" />
-          </IconButton>
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            {clearArmed && <span className="whitespace-nowrap">确认清空</span>}
+          </button>
         </div>
 
         <Divider />

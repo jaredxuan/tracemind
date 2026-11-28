@@ -93,10 +93,15 @@ export function computeGridMetrics(width: number, height: number): GridMetrics {
   };
 }
 
+export interface DrawGridOptions {
+  readonly transparentBackground?: boolean;
+}
+
 export function drawReferenceRulerGrid(
   ctx: CanvasRenderingContext2D,
   metrics: GridMetrics,
   theme: ThemeMode,
+  options?: DrawGridOptions,
 ): void {
   const { width, height, cellWidth, cellHeight, colTicks, rowTicks, cells } = metrics;
 
@@ -114,9 +119,11 @@ export function drawReferenceRulerGrid(
 
   ctx.save();
 
-  // Solid base paper fill for deterministic contrast in VLM vision encoding
-  ctx.fillStyle = paperFill;
-  ctx.fillRect(0, 0, width, height);
+  if (!options?.transparentBackground) {
+    // Solid base paper fill for deterministic contrast in VLM vision encoding
+    ctx.fillStyle = paperFill;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   // 10x10 vertical & horizontal grid lines
   ctx.lineWidth = 1;

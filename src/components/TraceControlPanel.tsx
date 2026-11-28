@@ -91,6 +91,7 @@ export function TraceControlPanel() {
       snapshotHeight: session.snapshotHeight,
       viewportWidth: viewportSize.width,
       viewportHeight: viewportSize.height,
+      preserveCoordinateScale: true,
       defaultColor,
     });
 
