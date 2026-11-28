@@ -9,6 +9,7 @@
 
 ![TraceMind Demo](docs/demo.gif)
 
+[![CI](https://github.com/jaredxuan/tracemind/actions/workflows/ci.yml/badge.svg)](https://github.com/jaredxuan/tracemind/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6.svg)](tsconfig.app.json)
 [![React 18](https://img.shields.io/badge/React-18-61DAFB.svg)](package.json)
