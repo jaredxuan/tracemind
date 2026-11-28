@@ -9,6 +9,7 @@ import { TraceControlPanel } from './components/TraceControlPanel.tsx';
 import { TraceEvaluationHud } from './components/TraceEvaluationHud.tsx';
 import { TraceLayer } from './components/TraceLayer.tsx';
 import { WorkspaceManagerModal } from './components/WorkspaceManagerModal.tsx';
+import { ZoomControlCapsule } from './components/ZoomControlCapsule.tsx';
 import { useCanvasStore } from './store/useCanvasStore.ts';
 
 export function App() {
@@ -38,6 +39,7 @@ export function App() {
       <TraceEvaluationHud />
       <AiScanBar />
       <TraceControlPanel />
+      <ZoomControlCapsule />
 
       {/* Unified Centered Bottom Dock: Persistent AI Prompt Bar + Floating Drawing Toolbar */}
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 w-full max-w-[95vw] pointer-events-none">

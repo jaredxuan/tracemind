@@ -10,7 +10,12 @@ import {
   HistoryManager,
   LIGHT_INK_PALETTE,
   PEN_HIGHLIGHTER_DEFAULT_OPACITY,
+  clampViewport,
   computeStrokeBoundingBox,
+  createDefaultViewport,
+  panViewport,
+  stepZoomScale,
+  zoomAtPoint,
   type DrawTool,
   type FolderDocument,
   type IndexedStrokeSnapshot,
@@ -21,6 +26,7 @@ import {
   type StrokePoint,
   type ThemeMode,
   type ToolSizes,
+  type ViewportState,
 } from '../core/canvas/index.ts';
 import {
   createDefaultFolder,
@@ -54,6 +60,7 @@ export interface CanvasStoreState {
   readonly saveStatus: SaveStatus;
   readonly storageError: string | null;
   readonly viewportSize: ViewportDimensions;
+  readonly viewport: ViewportState;
 
   readonly isWorkspaceManagerOpen: boolean;
   readonly workspaceManagerTab: WorkspaceManagerTab;
@@ -78,6 +85,12 @@ export interface CanvasStoreState {
 
   hydrate: () => Promise<void>;
   setViewportSize: (size: ViewportDimensions) => void;
+  setViewport: (next: ViewportState) => void;
+  zoomAtScreenPoint: (targetScale: number, anchorX?: number, anchorY?: number) => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  panByDelta: (deltaScreenX: number, deltaScreenY: number) => void;
+  resetViewport: () => void;
   openWorkspaceManager: (tab?: WorkspaceManagerTab) => void;
   closeWorkspaceManager: () => void;
 
@@ -213,6 +226,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       width: typeof window !== 'undefined' ? window.innerWidth : 1280,
       height: typeof window !== 'undefined' ? window.innerHeight : 720,
     },
+    viewport: createDefaultViewport(),
 
     isWorkspaceManagerOpen: false,
     workspaceManagerTab: 'files',
@@ -297,11 +311,79 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     },
 
     setViewportSize: (viewportSize) => {
-      const prev = get().viewportSize;
+      const state = get();
+      const prev = state.viewportSize;
       if (prev.width === viewportSize.width && prev.height === viewportSize.height) {
         return;
       }
-      set({ viewportSize });
+      const clamped = clampViewport(
+        state.viewport,
+        viewportSize.width,
+        viewportSize.height,
+        viewportSize.width,
+        viewportSize.height,
+      );
+      set({ viewportSize, viewport: clamped });
+    },
+
+    setViewport: (next) => {
+      const { viewportSize } = get();
+      set({
+        viewport: clampViewport(
+          next,
+          viewportSize.width,
+          viewportSize.height,
+          viewportSize.width,
+          viewportSize.height,
+        ),
+      });
+    },
+
+    zoomAtScreenPoint: (targetScale, anchorX, anchorY) => {
+      const { viewport, viewportSize } = get();
+      const resolvedAnchorX = anchorX ?? viewportSize.width / 2;
+      const resolvedAnchorY = anchorY ?? viewportSize.height / 2;
+      set({
+        viewport: zoomAtPoint(
+          viewport,
+          targetScale,
+          resolvedAnchorX,
+          resolvedAnchorY,
+          viewportSize.width,
+          viewportSize.height,
+          viewportSize.width,
+          viewportSize.height,
+        ),
+      });
+    },
+
+    zoomIn: () => {
+      const { viewport, zoomAtScreenPoint } = get();
+      zoomAtScreenPoint(stepZoomScale(viewport.scale, 1));
+    },
+
+    zoomOut: () => {
+      const { viewport, zoomAtScreenPoint } = get();
+      zoomAtScreenPoint(stepZoomScale(viewport.scale, -1));
+    },
+
+    panByDelta: (deltaScreenX, deltaScreenY) => {
+      const { viewport, viewportSize } = get();
+      set({
+        viewport: panViewport(
+          viewport,
+          deltaScreenX,
+          deltaScreenY,
+          viewportSize.width,
+          viewportSize.height,
+          viewportSize.width,
+          viewportSize.height,
+        ),
+      });
+    },
+
+    resetViewport: () => {
+      set({ viewport: createDefaultViewport() });
     },
 
     openWorkspaceManager: (tab = 'files') =>
@@ -706,6 +788,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       set({
         pages: [...state.pages, newPage],
         activePageId: newPage.id,
+        viewport: createDefaultViewport(),
         strokes: [],
         canUndo: false,
         canRedo: false,
@@ -766,6 +849,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       set({
         pages: [...latestState.pages, duplicatedPage],
         activePageId: duplicatedPage.id,
+        viewport: createDefaultViewport(),
         isLoadingPage: false,
         strokes: clonedStrokes,
         canUndo: historyManager.canUndo(duplicatedPage.id),
@@ -794,6 +878,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       const requestId = ++activeSwitchRequestId;
       set({
         activePageId: pageId,
+        viewport: createDefaultViewport(),
         isLoadingPage: true,
         strokes: [],
         canUndo: historyManager.canUndo(pageId),
@@ -878,7 +963,13 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       set({
         pages: remaining,
         activePageId: nextActiveId,
-        ...(needSwitch ? { strokes: [], isLoadingPage: true } : {}),
+        ...(needSwitch
+          ? {
+              viewport: createDefaultViewport(),
+              strokes: [],
+              isLoadingPage: true,
+            }
+          : {}),
         canUndo: historyManager.canUndo(nextActiveId),
         canRedo: historyManager.canRedo(nextActiveId),
       });
@@ -937,6 +1028,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         folders: nextFolders,
         pages: nextPages,
         activePageId: firstImported.page.id,
+        viewport: createDefaultViewport(),
         strokes: [...firstImported.strokes],
         canUndo: historyManager.canUndo(firstImported.page.id),
         canRedo: historyManager.canRedo(firstImported.page.id),

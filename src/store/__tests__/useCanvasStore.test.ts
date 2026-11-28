@@ -55,4 +55,33 @@ describe('useCanvasStore.duplicatePage', () => {
     // Must have loaded page1Id strokes from IndexedDB rather than copying empty loading strokes[]
     expect(after.strokes).toHaveLength(1);
   });
+
+  it('manages bounded viewport zoom/pan and resets viewport to 100% when switching pages', async () => {
+    const store = useCanvasStore.getState();
+    store.setViewportSize({ width: 1000, height: 800 });
+
+    store.zoomAtScreenPoint(2.0, 250, 200);
+    expect(useCanvasStore.getState().viewport).toEqual({
+      scale: 2.0,
+      offsetX: -250,
+      offsetY: -200,
+    });
+
+    // Pan past boundary -> strictly clamped to panMargin (40px)
+    store.panByDelta(5000, 5000);
+    expect(useCanvasStore.getState().viewport).toEqual({
+      scale: 2.0,
+      offsetX: 40,
+      offsetY: 40,
+    });
+
+    // Switch page -> auto resets viewport to 100% centered
+    const page1Id = useCanvasStore.getState().pages[0]!.id;
+    await store.switchPage(page1Id);
+    expect(useCanvasStore.getState().viewport).toEqual({
+      scale: 1.0,
+      offsetX: 0,
+      offsetY: 0,
+    });
+  });
 });

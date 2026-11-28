@@ -1,7 +1,7 @@
 {
   "name": "tracemind",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "TraceMind - AI visual Q&A, coordinate-aligned tracing, and local note export canvas",
   "type": "module",
   "scripts": {

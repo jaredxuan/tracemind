@@ -42,8 +42,9 @@
 - **Folders, Workspace Manager & Multi-Format Export (`WorkspaceManagerModal`, `PageSwitcher`)**
   - Organize pages inside collapsible **folders** (create, rename, filter, move pages, and safe non-empty folder deletion that atomically returns child pages to root without losing notes), plus page duplication and legacy IndexedDB migration.
   - Export current notes (with optional paper background and AI annotations) as HiDPI **PNG** (`1x / 2x / 3x` or copy to clipboard), crisp vector **SVG**, or folder-preserving **`.tracemind.json`** workspace/page backup bundles for round-trip import.
-- **Pressure-Sensitive Ink & Multi-Page IndexedDB Persistence**
-  - Real stylus hardware pressure smoothing + velocity-modulated synthetic mouse pressure (`StrokeInputProcessor`), multi-layer HiDPI rendering, paper backgrounds (`blank`, `dots`, `grid`, `ruled`), light/dark themes, and versionless IndexedDB recovery.
+- **Pressure-Sensitive Ink, Bounded Zoom & Pan & Multi-Page IndexedDB Persistence**
+  - Real stylus hardware pressure smoothing + velocity-modulated synthetic mouse pressure (`StrokeInputProcessor`), multi-layer HiDPI rendering (`dpr * scale`), paper backgrounds (`blank`, `dots`, `grid`, `ruled`), light/dark themes, and versionless IndexedDB recovery.
+  - **Bounded Single-Sheet Viewport (`50%–300%`, `src/core/canvas/viewport.ts`)**: Mouse wheel / trackpad pinch zoom centered at cursor, Space+drag & middle-button pan (guarded against text inputs), two-finger touch pinch/pan with immediate single-finger trial-stroke rollback, `1 / scale` compensated eraser radius, `Ctrl/Cmd + 0` reset, `1:1` SVG `TraceLayer` sync, and a lightweight corner `ZoomControlCapsule`, while keeping all persisted strokes strictly in canonical Page Space.
 
 ### Core Engineering Architecture
 
@@ -61,14 +62,14 @@
 ```text
 src/
 ├── core/
-│   ├── canvas/       # Pressure smoothing, perfect-freehand Path2D renderer, vector eraser, Command history
+│   ├── canvas/       # Pressure smoothing, perfect-freehand Path2D renderer, vector eraser, Command history, bounded viewport zoom/pan
 │   ├── vision/       # Offscreen 10x10 A1-J10 grid compositor & local stroke geometry summarizer
 │   ├── ai/           # Multi-provider clients (Gemini + OpenAI-compatible), connectivity probe, prompts, schema parser, Commit converter
 │   ├── evaluation/   # Bidirectional Chamfer Distance scorer & deviation detector
 │   ├── export/       # HiDPI PNG/SVG renderer, thumbnails, and folder-aware .tracemind.json backup bundle serializer/parser
 │   └── storage/      # Versionless IndexedDB folders/pages/strokes repository & legacy v1 migration
-├── store/            # Zustand stores (canvas/folders/history/storage + AI scan/playback/evaluation)
-└── components/       # Floating minimalist UI, PageSwitcher, WorkspaceManagerModal, unified SettingsModal, TraceLayer, TraceControlPanel, TraceEvaluationHud
+├── store/            # Zustand stores (canvas/folders/viewport/history/storage + AI scan/playback/evaluation)
+└── components/       # Floating minimalist UI, PageSwitcher, WorkspaceManagerModal, unified SettingsModal, ZoomControlCapsule, TraceLayer, TraceControlPanel, TraceEvaluationHud
 ```
 
 ### Quick Start
@@ -115,8 +116,9 @@ npm run build
 - **文件夹层级管理、工作区与多格式导出（`WorkspaceManagerModal` / `PageSwitcher`）**
   - 支持 **文件夹** 新建、重命名、折叠/展开、按目录筛选与页面归类移动；删除非空文件夹时通过 IndexedDB 单事务原子将子页面自动移回根目录“未归类”，绝不误删笔记，并兼容旧版无文件夹数据的平滑迁移。
   - 支持页面复制、检索，以及一键导出 **高清 PNG**（`1x / 2x / 3x` 倍率、复制到剪贴板、可选叠加 AI 标注与纸张底纹）、矢量 **SVG** 与保留文件夹映射的 **`.tracemind.json`** 工作区/单页备份包回溯导入。
-- **压感矢量画布与 IndexedDB 多页面持久化**
+- **压感矢量画布、有界缩放平移与 IndexedDB 多页面持久化**
   - 支持触控笔硬件压感平滑、鼠标速度映射自然笔锋、空白/点阵/方格/横线纸张背景、亮/暗主题自适应墨色，以及无强制版本号的防卡死 IndexedDB 自动恢复。
+  - **类 GoodNotes 单页有界缩放与平移（`50%–300%`，`src/core/canvas/viewport.ts`）**：支持鼠标滚轮 / 触控板捏合（以光标为中心缩放）、按住空格（自动屏蔽输入框防误触）或鼠标中键拖拽平移、触控双指缩放/平移（按下第二指瞬间自动回滚单指试画）、`1 / scale` 动态补偿橡皮擦、`Ctrl/Cmd + 0` 与切页自动复位、Canvas 2D `dpr * scale` 矩阵清晰重绘、`TraceLayer` SVG `1:1` 同步缩放及左下角极简 `ZoomControlCapsule` 缩放胶囊；所有落盘笔记坐标严格保持规范页面坐标系。
 
 ### 关键工程架构说明
 

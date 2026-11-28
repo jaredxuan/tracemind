@@ -26,6 +26,7 @@ export function TraceLayer() {
   const activePageId = useCanvasStore((s) => s.activePageId);
   const theme = useCanvasStore((s) => s.theme);
   const viewportSize = useCanvasStore((s) => s.viewportSize);
+  const viewport = useCanvasStore((s) => s.viewport);
 
   const sessionsByPage = useAiTraceStore((s) => s.sessionsByPage);
   const traceVisible = useAiTraceStore((s) => s.traceVisible);
@@ -249,115 +250,127 @@ export function TraceLayer() {
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
         className="w-full h-full"
       >
-        {traceVisible && (
-          <g style={{ opacity: traceOpacity / 100 }} className="transition-opacity duration-150">
-            {tracePaths.map((step, index) => {
-              const isActive = index === currentStepIndex && isPlaying;
-              const isPending = index > currentStepIndex;
-              const color = step.color
-                ? resolveStrokeDisplayColor(step.color, theme)
-                : defaultStrokeColor;
+        <defs>
+          <clipPath id="tracemind-trace-page-clip">
+            <rect x={0} y={0} width={svgWidth} height={svgHeight} />
+          </clipPath>
+        </defs>
+        <g
+          data-testid="trace-layer-viewport-transform"
+          transform={`translate(${viewport.offsetX} ${viewport.offsetY}) scale(${viewport.scale})`}
+        >
+          <g clipPath="url(#tracemind-trace-page-clip)">
+            {traceVisible && (
+              <g style={{ opacity: traceOpacity / 100 }} className="transition-opacity duration-150">
+                {tracePaths.map((step, index) => {
+                  const isActive = index === currentStepIndex && isPlaying;
+                  const isPending = index > currentStepIndex;
+                  const color = step.color
+                    ? resolveStrokeDisplayColor(step.color, theme)
+                    : defaultStrokeColor;
 
-              return (
-                <path
-                  key={step.id}
-                  ref={(el) => {
-                    pathRefs.current[index] = el;
-                  }}
-                  data-testid={`trace-path-${index}`}
-                  d={step.d}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={isActive ? 3.5 : 2.75}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  style={{
-                    opacity: isPending ? 0 : 1,
-                    filter: isActive ? `drop-shadow(0 0 4px ${color})` : undefined,
-                  }}
-                />
-              );
-            })}
+                  return (
+                    <path
+                      key={step.id}
+                      ref={(el) => {
+                        pathRefs.current[index] = el;
+                      }}
+                      data-testid={`trace-path-${index}`}
+                      d={step.d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={isActive ? 3.5 : 2.75}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      style={{
+                        opacity: isPending ? 0 : 1,
+                        filter: isActive ? `drop-shadow(0 0 4px ${color})` : undefined,
+                      }}
+                    />
+                  );
+                })}
 
-            {/* Handwritten / Note-style Text Labels */}
-            {traceLabels.map((label, index) => {
-              const isRevealed = label.stepIndex <= currentStepIndex;
-              const resolvedColor = resolveStrokeDisplayColor(label.color, theme);
-              const clamped = clampTraceLabelCoordinates(
-                label.x,
-                label.y,
-                svgWidth,
-                svgHeight,
-              );
+                {/* Handwritten / Note-style Text Labels */}
+                {traceLabels.map((label, index) => {
+                  const isRevealed = label.stepIndex <= currentStepIndex;
+                  const resolvedColor = resolveStrokeDisplayColor(label.color, theme);
+                  const clamped = clampTraceLabelCoordinates(
+                    label.x,
+                    label.y,
+                    svgWidth,
+                    svgHeight,
+                  );
 
-              return (
-                <text
-                  key={label.id}
-                  data-testid={`trace-label-${index}`}
-                  x={clamped.x}
-                  y={clamped.y}
-                  fill={resolvedColor}
+                  return (
+                    <text
+                      key={label.id}
+                      data-testid={`trace-label-${index}`}
+                      x={clamped.x}
+                      y={clamped.y}
+                      fill={resolvedColor}
+                      stroke={haloStrokeColor}
+                      strokeWidth={Math.max(3, Math.round(label.fontSize * 0.22))}
+                      strokeLinejoin="round"
+                      fontSize={label.fontSize}
+                      fontWeight={600}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      style={{
+                        fontFamily:
+                          '"Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif',
+                        paintOrder: 'stroke',
+                        opacity: isRevealed ? 1 : 0,
+                        transform: isRevealed ? 'scale(1)' : 'scale(0.92)',
+                        transformBox: 'fill-box',
+                        transformOrigin: 'center',
+                        transition: 'opacity 260ms ease, transform 260ms ease',
+                      }}
+                    >
+                      {label.text}
+                    </text>
+                  );
+                })}
+
+                <circle
+                  ref={tipDotRef}
+                  r={5}
+                  fill={defaultStrokeColor}
                   stroke={haloStrokeColor}
-                  strokeWidth={Math.max(3, Math.round(label.fontSize * 0.22))}
-                  strokeLinejoin="round"
-                  fontSize={label.fontSize}
-                  fontWeight={600}
-                  textAnchor="middle"
-                  dominantBaseline="central"
-                  style={{
-                    fontFamily:
-                      '"Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif',
-                    paintOrder: 'stroke',
-                    opacity: isRevealed ? 1 : 0,
-                    transform: isRevealed ? 'scale(1)' : 'scale(0.92)',
-                    transformBox: 'fill-box',
-                    transformOrigin: 'center',
-                    transition: 'opacity 260ms ease, transform 260ms ease',
-                  }}
-                >
-                  {label.text}
-                </text>
-              );
-            })}
-
-            <circle
-              ref={tipDotRef}
-              r={5}
-              fill={defaultStrokeColor}
-              stroke={haloStrokeColor}
-              strokeWidth={2}
-              style={{ opacity: 0 }}
-            />
-          </g>
-        )}
-
-        {showDeviations && (
-          <g data-testid="deviation-highlight-group">
-            {deviatedSegments.map((seg) => (
-              <g key={seg.id}>
-                <path
-                  d={seg.pathD}
-                  fill="none"
-                  stroke="#f59e0b"
-                  strokeOpacity={0.35}
-                  strokeWidth={12}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  data-testid={`deviation-segment-${seg.id}`}
-                  d={seg.pathD}
-                  fill="none"
-                  stroke="#ef4444"
-                  strokeDasharray="10 6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="tracemind-deviation-blink"
+                  strokeWidth={2}
+                  style={{ opacity: 0 }}
                 />
               </g>
-            ))}
+            )}
+
+            {showDeviations && (
+              <g data-testid="deviation-highlight-group">
+                {deviatedSegments.map((seg) => (
+                  <g key={seg.id}>
+                    <path
+                      d={seg.pathD}
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeOpacity={0.35}
+                      strokeWidth={12}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      data-testid={`deviation-segment-${seg.id}`}
+                      d={seg.pathD}
+                      fill="none"
+                      stroke="#ef4444"
+                      strokeDasharray="10 6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="tracemind-deviation-blink"
+                    />
+                  </g>
+                ))}
+              </g>
+            )}
           </g>
-        )}
+        </g>
       </svg>
     </div>
   );

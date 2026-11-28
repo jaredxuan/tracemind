@@ -172,6 +172,14 @@ export class StrokeInputProcessor {
     return this.points;
   }
 
+  /** Clears any in-progress uncommitted trial stroke (e.g. when a second touch finger starts a pinch gesture). */
+  reset(): void {
+    this.points = [];
+    this.lastRawTime = 0;
+    this.smoothedVelocity = 0;
+    this.smoothedPressure = 0.5;
+  }
+
   private resolveInitialPressure(rawPressure: number, kind: PointerKind): number {
     if (!this.opts.pressureSensitivity) {
       return 0.55;
