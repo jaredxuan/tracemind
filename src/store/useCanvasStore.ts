@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   AddStrokeCommand,
+  AddStrokesCommand,
   ClearPageCommand,
   DARK_INK_PALETTE,
   DEFAULT_TOOL_SIZES,
@@ -29,11 +30,17 @@ import {
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
+export interface ViewportDimensions {
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface CanvasStoreState {
   readonly isHydrated: boolean;
   readonly isLoadingPage: boolean;
   readonly saveStatus: SaveStatus;
   readonly storageError: string | null;
+  readonly viewportSize: ViewportDimensions;
 
   readonly theme: ThemeMode;
   readonly activeTool: DrawTool;
@@ -48,6 +55,7 @@ export interface CanvasStoreState {
   readonly canRedo: boolean;
 
   hydrate: () => Promise<void>;
+  setViewportSize: (size: ViewportDimensions) => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setTool: (tool: DrawTool) => void;
@@ -56,6 +64,7 @@ export interface CanvasStoreState {
   setPaperBackground: (background: PaperBackground) => void;
 
   commitStroke: (points: readonly StrokePoint[]) => void;
+  commitBatchStrokes: (strokes: readonly Stroke[], label?: string) => void;
   eraseStrokesByIds: (ids: readonly string[]) => void;
   clearCurrentPage: () => void;
   undo: () => void;
@@ -151,6 +160,10 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     isLoadingPage: false,
     saveStatus: 'idle',
     storageError: null,
+    viewportSize: {
+      width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+      height: typeof window !== 'undefined' ? window.innerHeight : 720,
+    },
 
     theme: 'light',
     activeTool: 'pen',
@@ -213,6 +226,14 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       })();
 
       return hydratePromise;
+    },
+
+    setViewportSize: (viewportSize) => {
+      const prev = get().viewportSize;
+      if (prev.width === viewportSize.width && prev.height === viewportSize.height) {
+        return;
+      }
+      set({ viewportSize });
     },
 
     setTheme: (theme) => {
@@ -302,6 +323,27 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       };
 
       const command = new AddStrokeCommand(stroke);
+      const result = historyManager.execute(command, state.strokes);
+
+      set({
+        strokes: result.strokes,
+        canUndo: historyManager.canUndo(state.activePageId),
+        canRedo: historyManager.canRedo(state.activePageId),
+      });
+
+      persistDelta(result.delta);
+    },
+
+    commitBatchStrokes: (batchStrokes, label = 'Commit AI annotations') => {
+      if (batchStrokes.length === 0) {
+        return;
+      }
+      const state = get();
+      const normalized = batchStrokes.map((s) =>
+        s.pageId === state.activePageId ? s : { ...s, pageId: state.activePageId },
+      );
+
+      const command = new AddStrokesCommand(state.activePageId, normalized, label);
       const result = historyManager.execute(command, state.strokes);
 
       set({

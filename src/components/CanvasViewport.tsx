@@ -54,6 +54,7 @@ export function CanvasViewport() {
 
   const commitStroke = useCanvasStore((s) => s.commitStroke);
   const eraseStrokesByIds = useCanvasStore((s) => s.eraseStrokesByIds);
+  const setViewportSize = useCanvasStore((s) => s.setViewportSize);
   const undo = useCanvasStore((s) => s.undo);
   const redo = useCanvasStore((s) => s.redo);
   const setTool = useCanvasStore((s) => s.setTool);
@@ -169,6 +170,10 @@ export function CanvasViewport() {
         height: rect.height,
         dpr: Math.min(window.devicePixelRatio || 1, 3),
       };
+      setViewportSize({
+        width: Math.max(1, Math.round(rect.width)),
+        height: Math.max(1, Math.round(rect.height)),
+      });
       redrawBackground();
       redrawCommitted();
       clearLiveLayer();
@@ -184,7 +189,7 @@ export function CanvasViewport() {
       observer.disconnect();
       window.removeEventListener('resize', handleResize);
     };
-  }, [redrawBackground, redrawCommitted, clearLiveLayer]);
+  }, [redrawBackground, redrawCommitted, clearLiveLayer, setViewportSize]);
 
   useEffect(() => {
     redrawBackground();

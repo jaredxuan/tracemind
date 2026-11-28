@@ -48,3 +48,19 @@ input[type="range"].tracemind-slider::-webkit-slider-thumb {
 .dark input[type="range"].tracemind-slider::-webkit-slider-thumb {
   border-color: #18181b;
 }
+
+@keyframes tracemind-deviation-blink {
+  0%,
+  100% {
+    opacity: 0.95;
+    stroke-width: 7px;
+  }
+  50% {
+    opacity: 0.16;
+    stroke-width: 4.5px;
+  }
+}
+
+.tracemind-deviation-blink {
+  animation: tracemind-deviation-blink 0.85s ease-in-out infinite;
+}

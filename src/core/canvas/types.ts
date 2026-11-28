@@ -32,6 +32,14 @@ export interface StrokeStyle {
   readonly opacity: number;
 }
 
+export interface TextAnnotationData {
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  readonly fontSize: number;
+  readonly color: string;
+}
+
 export interface Stroke {
   readonly id: string;
   readonly pageId: string;
@@ -39,6 +47,7 @@ export interface Stroke {
   readonly style: StrokeStyle;
   readonly bbox: BoundingBox;
   readonly createdAt: number;
+  readonly textAnnotation?: TextAnnotationData;
 }
 
 export interface PageDocument {

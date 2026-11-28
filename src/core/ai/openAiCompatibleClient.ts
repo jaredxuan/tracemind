@@ -1,0 +1,300 @@
+import type { GridSnapshotResult } from '../vision/gridSnapshot.ts';
+import type { CanvasGeometrySummary } from '../vision/strokeSummary.ts';
+import { buildUnifiedScanInstruction } from './prompts.ts';
+import {
+  mapHttpFailureToAiError,
+  parseStructuredScanJson,
+} from './responseParser.ts';
+import {
+  isOfficialDeepSeekEndpoint,
+  loadProviderConfig,
+  resolveProviderDescriptor,
+  validateEndpointUrl,
+  validateOpenAiCompatibleKey,
+} from './settings.ts';
+import {
+  AiClientError,
+  DEFAULT_DEEPSEEK_ENDPOINT,
+  DEFAULT_DEEPSEEK_MODEL,
+  type AiProviderId,
+  type AiScanResult,
+  type AnalysisMode,
+} from './types.ts';
+
+export function buildDeepSeekPrompts(
+  summary: CanvasGeometrySummary,
+  mode: AnalysisMode,
+): { readonly systemPrompt: string; readonly userPrompt: string } {
+  const systemPrompt = [
+    buildUnifiedScanInstruction({
+      mode,
+      width: summary.width,
+      height: summary.height,
+      userPrompt: summary.userPrompt,
+      isVisionInput: false,
+    }),
+    'Output strictly valid JSON only, with no markdown code fences or commentary outside the JSON object.',
+  ].join('\n\n');
+
+  const userPrompt = [
+    'Analyze the user drawing described by the local stroke geometry digest below and output strict JSON with diagnosis, tracePaths, and traceLabels.',
+    '',
+    summary.promptText,
+  ].join('\n');
+
+  return { systemPrompt, userPrompt };
+}
+
+export function buildOpenAiCompatibleRequestBody(options: {
+  readonly summary?: CanvasGeometrySummary;
+  readonly snapshot?: GridSnapshotResult;
+  readonly supportsVision?: boolean;
+  readonly userPrompt?: string;
+  readonly mode: AnalysisMode;
+  readonly model: string;
+  readonly endpoint?: string;
+}): Record<string, unknown> {
+  const useVision = Boolean(options.supportsVision && options.snapshot);
+
+  if (useVision && options.snapshot) {
+    const instruction = buildUnifiedScanInstruction({
+      mode: options.mode,
+      width: options.snapshot.width,
+      height: options.snapshot.height,
+      userPrompt: options.userPrompt,
+      isVisionInput: true,
+    });
+
+    return {
+      model: options.model,
+      temperature: 0.2,
+      messages: [
+        {
+          role: 'system',
+          content: `${instruction}\n\nOutput strictly valid JSON only matching the schema.`,
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: options.userPrompt?.trim()
+                ? `请结合画板图像与提示词完成分析并严格输出 JSON：${options.userPrompt.trim()}`
+                : '请分析这张带有 10×10 标尺坐标网格的画板图像，并严格输出 JSON。',
+            },
+            {
+              type: 'image_url',
+              image_url: {
+                url: options.snapshot.dataUrl,
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (!options.summary) {
+    throw new AiClientError(
+      'BAD_REQUEST',
+      '纯文本推理模式缺少画布几何特征摘要',
+      'deepseek',
+    );
+  }
+
+  const { systemPrompt, userPrompt } = buildDeepSeekPrompts(options.summary, options.mode);
+  const includeJsonObjectFormat =
+    !options.endpoint || isOfficialDeepSeekEndpoint(options.endpoint);
+
+  return {
+    model: options.model,
+    temperature: 0.2,
+    ...(includeJsonObjectFormat ? { response_format: { type: 'json_object' } } : {}),
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  };
+}
+
+interface RawOpenAiChatResponse {
+  readonly choices?: ReadonlyArray<{
+    readonly finish_reason?: string;
+    readonly message?: {
+      readonly content?:
+        | string
+        | ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+        | null;
+    };
+  }>;
+}
+
+function extractOpenAiMessageText(payload: RawOpenAiChatResponse | null): string {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') {
+    return content.trim();
+  }
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+export interface AnalyzeCanvasWithOpenAiOptions {
+  readonly providerId?: AiProviderId;
+  readonly providerLabel?: string;
+  readonly summary?: CanvasGeometrySummary;
+  readonly snapshot?: GridSnapshotResult;
+  readonly supportsVision?: boolean;
+  readonly userPrompt?: string;
+  readonly mode: AnalysisMode;
+  readonly apiKey?: string;
+  readonly endpoint?: string;
+  readonly model?: string;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly fetchFn?: typeof fetch;
+}
+
+export async function analyzeCanvasWithOpenAiCompatible(
+  options: AnalyzeCanvasWithOpenAiOptions,
+): Promise<AiScanResult> {
+  const providerId = options.providerId ?? 'deepseek';
+  const descriptor = resolveProviderDescriptor(providerId);
+  const cfg = loadProviderConfig(providerId);
+  const providerLabel = options.providerLabel ?? descriptor.shortName;
+
+  const rawEndpoint =
+    options.endpoint ?? cfg.endpoint ?? descriptor.defaultEndpoint ?? DEFAULT_DEEPSEEK_ENDPOINT;
+  const endpointCheck = validateEndpointUrl(rawEndpoint, 'openai-compatible');
+  if (!endpointCheck.valid) {
+    throw new AiClientError(
+      'INVALID_ENDPOINT',
+      endpointCheck.error ?? '请求地址格式无效',
+      providerId,
+    );
+  }
+  const endpoint = endpointCheck.normalizedEndpoint;
+
+  const rawKey = options.apiKey !== undefined ? options.apiKey : cfg.apiKey;
+  const keyCheck = validateOpenAiCompatibleKey(rawKey, endpoint, providerId);
+  if (!keyCheck.valid) {
+    const code = !rawKey.trim() ? 'MISSING_API_KEY' : 'INVALID_API_KEY';
+    throw new AiClientError(
+      code,
+      !rawKey.trim()
+        ? `请先在 API 设置中填入 ${descriptor.name} 的 API Key`
+        : (keyCheck.error ?? 'API Key 格式无效'),
+      providerId,
+    );
+  }
+
+  const model =
+    (options.model ?? cfg.model).trim() ||
+    descriptor.defaultModel ||
+    DEFAULT_DEEPSEEK_MODEL;
+  const supportsVision = options.supportsVision ?? cfg.supportsVision;
+
+  const body = buildOpenAiCompatibleRequestBody({
+    ...(options.summary ? { summary: options.summary } : {}),
+    ...(options.snapshot ? { snapshot: options.snapshot } : {}),
+    supportsVision,
+    ...(options.userPrompt !== undefined ? { userPrompt: options.userPrompt } : {}),
+    mode: options.mode,
+    model,
+    endpoint,
+  });
+
+  const timeoutMs = options.timeoutMs ?? 45000;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw new AiClientError('ABORTED', '已取消本次 AI 扫描', providerId);
+    }
+    options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timeoutId = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const fetchImpl = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (keyCheck.normalizedKey) {
+      headers.Authorization = `Bearer ${keyCheck.normalizedKey}`;
+    }
+
+    const response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    let responseJson: unknown = null;
+    try {
+      responseJson = await response.json();
+    } catch {
+      responseJson = null;
+    }
+
+    if (!response.ok) {
+      throw mapHttpFailureToAiError(
+        response.status,
+        response.statusText,
+        responseJson,
+        providerId,
+        model,
+      );
+    }
+
+    const parsedPayload = responseJson as RawOpenAiChatResponse | null;
+    const content = extractOpenAiMessageText(parsedPayload);
+    if (!content) {
+      throw new AiClientError(
+        'INVALID_RESPONSE',
+        `${descriptor.shortName} 未返回有效文本内容（finish_reason: ${
+          parsedPayload?.choices?.[0]?.finish_reason ?? '未知'
+        }）`,
+        providerId,
+      );
+    }
+
+    return parseStructuredScanJson(content, providerId, options.mode, model, providerLabel);
+  } catch (error) {
+    if (error instanceof AiClientError) {
+      throw error;
+    }
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      if (timedOut) {
+        throw new AiClientError(
+          'TIMEOUT',
+          'AI 扫描请求超时，请检查网络连接后重试',
+          providerId,
+        );
+      }
+      throw new AiClientError('ABORTED', '已取消本次 AI 扫描', providerId);
+    }
+    throw new AiClientError(
+      'NETWORK_ERROR',
+      '网络请求失败（可能由于离线、代理异常、端点不可达或 CORS 限制），请检查端点地址与网络后重试',
+      providerId,
+      undefined,
+      { cause: error },
+    );
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    options.signal?.removeEventListener('abort', onExternalAbort);
+  }
+}

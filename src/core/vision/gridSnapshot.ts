@@ -1,0 +1,220 @@
+import { drawStrokeToContext } from '../canvas/strokeRenderer.ts';
+import type { Stroke, ThemeMode } from '../canvas/types.ts';
+
+export const GRID_COLS = 10;
+export const GRID_ROWS = 10;
+export const GRID_COLUMN_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'] as const;
+
+export interface GridTick {
+  readonly index: number;
+  readonly label: string;
+  readonly pixelOffset: number;
+}
+
+export interface GridCell {
+  readonly label: string;
+  readonly col: number;
+  readonly row: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface GridMetrics {
+  readonly width: number;
+  readonly height: number;
+  readonly cellWidth: number;
+  readonly cellHeight: number;
+  readonly colTicks: readonly GridTick[];
+  readonly rowTicks: readonly GridTick[];
+  readonly cells: readonly GridCell[];
+}
+
+export interface CaptureGridSnapshotOptions {
+  readonly width: number;
+  readonly height: number;
+  readonly strokes: readonly Stroke[];
+  readonly theme: ThemeMode;
+}
+
+export interface GridSnapshotResult {
+  readonly base64Data: string;
+  readonly mimeType: 'image/png';
+  readonly dataUrl: string;
+  readonly width: number;
+  readonly height: number;
+  readonly cols: number;
+  readonly rows: number;
+}
+
+export function computeGridMetrics(width: number, height: number): GridMetrics {
+  const safeWidth = Math.max(1, Math.round(width));
+  const safeHeight = Math.max(1, Math.round(height));
+  const cellWidth = safeWidth / GRID_COLS;
+  const cellHeight = safeHeight / GRID_ROWS;
+
+  const colTicks: GridTick[] = GRID_COLUMN_LABELS.map((label, col) => ({
+    index: col,
+    label,
+    pixelOffset: Math.round(col * cellWidth),
+  }));
+
+  const rowTicks: GridTick[] = Array.from({ length: GRID_ROWS }, (_, row) => ({
+    index: row,
+    label: String(row + 1),
+    pixelOffset: Math.round(row * cellHeight),
+  }));
+
+  const cells: GridCell[] = [];
+  for (let row = 0; row < GRID_ROWS; row += 1) {
+    for (let col = 0; col < GRID_COLS; col += 1) {
+      const colLabel = GRID_COLUMN_LABELS[col] ?? String(col + 1);
+      cells.push({
+        label: `${colLabel}${row + 1}`,
+        col,
+        row,
+        x: col * cellWidth,
+        y: row * cellHeight,
+        width: cellWidth,
+        height: cellHeight,
+      });
+    }
+  }
+
+  return {
+    width: safeWidth,
+    height: safeHeight,
+    cellWidth,
+    cellHeight,
+    colTicks,
+    rowTicks,
+    cells,
+  };
+}
+
+export function drawReferenceRulerGrid(
+  ctx: CanvasRenderingContext2D,
+  metrics: GridMetrics,
+  theme: ThemeMode,
+): void {
+  const { width, height, cellWidth, cellHeight, colTicks, rowTicks, cells } = metrics;
+
+  const paperFill = theme === 'dark' ? '#0f1117' : '#fafaf9';
+  const minorGridStroke =
+    theme === 'dark' ? 'rgba(129, 140, 248, 0.22)' : 'rgba(79, 70, 229, 0.18)';
+  const centerAxisStroke =
+    theme === 'dark' ? 'rgba(129, 140, 248, 0.4)' : 'rgba(79, 70, 229, 0.34)';
+  const cellTextColor =
+    theme === 'dark' ? 'rgba(165, 180, 252, 0.36)' : 'rgba(67, 56, 202, 0.32)';
+  const rulerTextColor =
+    theme === 'dark' ? 'rgba(199, 210, 254, 0.65)' : 'rgba(55, 48, 163, 0.62)';
+  const badgeBg =
+    theme === 'dark' ? 'rgba(15, 17, 23, 0.85)' : 'rgba(250, 250, 249, 0.88)';
+
+  ctx.save();
+
+  // Solid base paper fill for deterministic contrast in VLM vision encoding
+  ctx.fillStyle = paperFill;
+  ctx.fillRect(0, 0, width, height);
+
+  // 10x10 vertical & horizontal grid lines
+  ctx.lineWidth = 1;
+  for (let col = 1; col < GRID_COLS; col += 1) {
+    const x = Math.floor(col * cellWidth) + 0.5;
+    ctx.strokeStyle = col === 5 ? centerAxisStroke : minorGridStroke;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height);
+    ctx.stroke();
+  }
+
+  for (let row = 1; row < GRID_ROWS; row += 1) {
+    const y = Math.floor(row * cellHeight) + 0.5;
+    ctx.strokeStyle = row === 5 ? centerAxisStroke : minorGridStroke;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+    ctx.stroke();
+  }
+
+  // Subtle cell coordinate labels (A1-J10)
+  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = cellTextColor;
+  for (const cell of cells) {
+    // Skip top/left corner overlay where pixel ruler ticks sit
+    const offsetY = cell.row === 0 ? 18 : 4;
+    const offsetX = cell.col === 0 ? 34 : 5;
+    ctx.fillText(cell.label, cell.x + offsetX, cell.y + offsetY);
+  }
+
+  // Top pixel ruler ticks (A:0px ... J:xxxpx)
+  ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  ctx.fillStyle = rulerTextColor;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  for (const tick of colTicks) {
+    const x = Math.min(width - 44, tick.pixelOffset + (tick.index === 0 ? 34 : 4));
+    ctx.fillText(`${tick.label}:${tick.pixelOffset}`, x, 4);
+  }
+
+  // Left pixel ruler ticks (1:0px ... 10:yyypx)
+  for (const tick of rowTicks) {
+    if (tick.index === 0) continue;
+    const y = Math.min(height - 14, tick.pixelOffset + 4);
+    ctx.fillText(`${tick.label}:${tick.pixelOffset}`, 4, y);
+  }
+
+  // Bottom-right canvas coordinate space badge
+  const dimText = `${width}x${height}px`;
+  const textMetrics = ctx.measureText(dimText);
+  const badgeW = textMetrics.width + 12;
+  const badgeH = 18;
+  const badgeX = width - badgeW - 6;
+  const badgeY = height - badgeH - 6;
+  ctx.fillStyle = badgeBg;
+  ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+  ctx.fillStyle = rulerTextColor;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(dimText, width - 12, height - 9);
+
+  ctx.restore();
+}
+
+/**
+ * Composites user strokes onto a detached offscreen canvas overlaid with a faint 10x10
+ * A1-J10 reference grid and pixel coordinate ruler, keeping the visible UI completely clean.
+ */
+export function captureGridSnapshot(options: CaptureGridSnapshotOptions): GridSnapshotResult {
+  const metrics = computeGridMetrics(options.width, options.height);
+  const offscreen = document.createElement('canvas');
+  offscreen.width = metrics.width;
+  offscreen.height = metrics.height;
+
+  const ctx = offscreen.getContext('2d');
+  if (!ctx) {
+    throw new Error('无法创建离屏 2D 渲染上下文');
+  }
+
+  drawReferenceRulerGrid(ctx, metrics, options.theme);
+
+  for (const stroke of options.strokes) {
+    drawStrokeToContext(ctx, stroke, options.theme);
+  }
+
+  const dataUrl = offscreen.toDataURL('image/png');
+  const base64Data = dataUrl.replace(/^data:image\/png;base64,/, '');
+
+  return {
+    base64Data,
+    mimeType: 'image/png',
+    dataUrl,
+    width: metrics.width,
+    height: metrics.height,
+    cols: GRID_COLS,
+    rows: GRID_ROWS,
+  };
+}

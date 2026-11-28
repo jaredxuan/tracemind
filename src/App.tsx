@@ -1,8 +1,13 @@
 import { useEffect } from 'react';
+import { AiPromptBar } from './components/AiPromptBar.tsx';
+import { AiScanBar } from './components/AiScanBar.tsx';
+import { ApiSettingsModal } from './components/ApiSettingsModal.tsx';
 import { CanvasViewport } from './components/CanvasViewport.tsx';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
 import { PageSwitcher } from './components/PageSwitcher.tsx';
-import { SaveStatusIndicator } from './components/SaveStatusIndicator.tsx';
+import { TraceControlPanel } from './components/TraceControlPanel.tsx';
+import { TraceEvaluationHud } from './components/TraceEvaluationHud.tsx';
+import { TraceLayer } from './components/TraceLayer.tsx';
 import { useCanvasStore } from './store/useCanvasStore.ts';
 
 export function App() {
@@ -27,9 +32,19 @@ export function App() {
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-stone-50 dark:bg-[#0f1117]">
       <CanvasViewport />
+      <TraceLayer />
       <PageSwitcher />
-      <SaveStatusIndicator />
-      <FloatingToolbar />
+      <TraceEvaluationHud />
+      <AiScanBar />
+      <TraceControlPanel />
+
+      {/* Unified Centered Bottom Dock: Persistent AI Prompt Bar + Floating Drawing Toolbar */}
+      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 w-full max-w-[95vw] pointer-events-none">
+        <AiPromptBar />
+        <FloatingToolbar />
+      </div>
+
+      <ApiSettingsModal />
     </main>
   );
 }

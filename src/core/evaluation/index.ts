@@ -1,0 +1,15 @@
+export {
+  buildSvgPathFromPoints,
+  evaluateSampledPointSets,
+  evaluateTracing,
+  normalizeDistanceToScore,
+  resamplePolyline,
+  resampleUserStrokes,
+  sampleSvgReferencePaths,
+  type DeviatedSegment,
+  type ReferenceSamplePoint,
+  type ResampledUserPoint,
+  type SvgGeometryLike,
+  type TraceEvaluationOptions,
+  type TraceScoreResult,
+} from './traceScorer.ts';

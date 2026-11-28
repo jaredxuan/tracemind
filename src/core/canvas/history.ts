@@ -45,6 +45,47 @@ export class AddStrokeCommand implements CanvasCommand {
   }
 }
 
+export class AddStrokesCommand implements CanvasCommand {
+  readonly id: string;
+  readonly pageId: string;
+  readonly label: string;
+  private readonly addedStrokes: readonly Stroke[];
+  private readonly addedIdSet: ReadonlySet<string>;
+
+  constructor(
+    pageId: string,
+    strokes: readonly Stroke[],
+    label = 'Commit AI annotations',
+    commandId = crypto.randomUUID(),
+  ) {
+    this.id = commandId;
+    this.pageId = pageId;
+    this.label = label;
+    this.addedStrokes = [...strokes];
+    this.addedIdSet = new Set(this.addedStrokes.map((s) => s.id));
+  }
+
+  execute(strokes: readonly Stroke[]): Stroke[] {
+    const existingIds = new Set(strokes.map((s) => s.id));
+    const additions = this.addedStrokes.filter((s) => !existingIds.has(s.id));
+    return [...strokes, ...additions];
+  }
+
+  undo(strokes: readonly Stroke[]): Stroke[] {
+    return strokes.filter((s) => !this.addedIdSet.has(s.id));
+  }
+
+  getStorageDelta(direction: 'execute' | 'undo'): StorageDelta {
+    if (direction === 'execute') {
+      return { upserts: this.addedStrokes, deleteIds: [] };
+    }
+    return {
+      upserts: [],
+      deleteIds: this.addedStrokes.map((s) => s.id),
+    };
+  }
+}
+
 export interface IndexedStrokeSnapshot {
   readonly index: number;
   readonly stroke: Stroke;

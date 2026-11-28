@@ -107,13 +107,13 @@ export function FloatingToolbar() {
     <div
       ref={toolbarRef}
       data-testid="floating-toolbar"
-      className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 max-w-[95vw]"
+      className="pointer-events-auto relative max-w-full"
     >
       {/* Size Popover */}
       {openPopover === 'size' && (
         <div
           data-testid="size-popover"
-          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 w-60 rounded-2xl border border-zinc-200/90 bg-white/95 p-3.5 shadow-xl shadow-zinc-900/10 backdrop-blur-xl dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:shadow-black/50"
+          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 z-40 w-60 rounded-2xl border border-zinc-200/90 bg-white/95 p-3.5 shadow-xl shadow-zinc-900/10 backdrop-blur-xl dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:shadow-black/50"
         >
           <div className="flex items-center justify-between text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-2.5">
             <span>{sizeSpec.label}</span>
@@ -164,7 +164,7 @@ export function FloatingToolbar() {
       {openPopover === 'paper' && (
         <div
           data-testid="paper-popover"
-          className="absolute bottom-full right-8 mb-3 rounded-2xl border border-zinc-200/90 bg-white/95 p-2 shadow-xl shadow-zinc-900/10 backdrop-blur-xl dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:shadow-black/50"
+          className="absolute bottom-full right-8 mb-3 z-40 rounded-2xl border border-zinc-200/90 bg-white/95 p-2 shadow-xl shadow-zinc-900/10 backdrop-blur-xl dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:shadow-black/50"
         >
           <div className="px-2 py-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
             纸张背景

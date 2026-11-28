@@ -137,6 +137,22 @@ export function drawStrokeToContext(
   stroke: Stroke,
   theme: ThemeMode,
 ): void {
+  if (stroke.textAnnotation) {
+    const ann = stroke.textAnnotation;
+    ctx.save();
+    ctx.font = `600 ${ann.fontSize}px "Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(3, Math.round(ann.fontSize * 0.2));
+    ctx.strokeStyle = theme === 'dark' ? '#0f1117' : '#fafaf9';
+    ctx.strokeText(ann.text, ann.x, ann.y);
+    ctx.fillStyle = resolveStrokeDisplayColor(ann.color, theme);
+    ctx.fillText(ann.text, ann.x, ann.y);
+    ctx.restore();
+    return;
+  }
+
   if (stroke.points.length === 0) {
     return;
   }
