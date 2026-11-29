@@ -5,12 +5,14 @@ export interface UnifiedPromptParams {
   readonly width: number;
   readonly height: number;
   readonly userPrompt?: string | undefined;
+  readonly telemetryDigest?: string | undefined;
   readonly isVisionInput: boolean;
 }
 
 export function buildUnifiedScanInstruction(params: UnifiedPromptParams): string {
-  const { mode, width, height, userPrompt, isVisionInput } = params;
+  const { mode, width, height, userPrompt, telemetryDigest, isVisionInput } = params;
   const trimmedPrompt = userPrompt?.trim() ?? '';
+  const trimmedTelemetry = telemetryDigest?.trim() ?? '';
   const defaultColor = ANALYSIS_MODE_META[mode].defaultStrokeColor;
 
   const antiRedrawRule = [
@@ -67,5 +69,15 @@ export function buildUnifiedScanInstruction(params: UnifiedPromptParams): string
     .filter(Boolean)
     .join('\n');
 
-  return [modeInstructions, antiRedrawRule, coordAndSchemaSpec].join('\n\n');
+  const telemetrySection = trimmedTelemetry
+    ? [
+        'PROCESS TELEMETRY CONTEXT (作画过程遥测上下文):',
+        trimmedTelemetry,
+        'PRIORITIZATION INSTRUCTION: Prioritize inspecting and resolving the user\'s hesitation hotspots, repeatedly erased/undone cells, thinking pauses, and unstable stroke regions above rather than giving generic overview comments. Directly address the bottleneck area in your diagnosis and place targeted annotations/solutions around those hotspot coordinates.',
+      ].join('\n')
+    : '';
+
+  return [modeInstructions, antiRedrawRule, telemetrySection, coordAndSchemaSpec]
+    .filter(Boolean)
+    .join('\n\n');
 }

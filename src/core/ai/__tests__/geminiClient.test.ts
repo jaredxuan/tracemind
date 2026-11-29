@@ -5,6 +5,7 @@ import {
   GeminiApiError,
   analyzeCanvasWithGemini,
   buildAnalysisPrompt,
+  buildGeminiRequestBody,
   computeTotalTraceSteps,
   isValidSvgPathData,
   parseAndValidateGeminiResponse,
@@ -260,5 +261,31 @@ describe('analyzeCanvasWithGemini', () => {
         fetchFn: rateFailFetch,
       }),
     ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+  });
+
+  it('injects non-empty process telemetry digest into Gemini request instructions and omits when empty', () => {
+    const withDigest = buildGeminiRequestBody(
+      SAMPLE_SNAPSHOT,
+      'qa-annotate',
+      '帮我检查哪里画歪了',
+      '认知摩擦摘要：高频涂改热区 C4(擦除3次)、思考停顿 D5(4.2s)',
+    );
+    const partsWithDigest = (
+      (withDigest.contents as Array<{ parts: Array<{ text?: string }> }>)[0]!.parts[0]!.text ?? ''
+    );
+    expect(partsWithDigest).toContain('PROCESS TELEMETRY CONTEXT');
+    expect(partsWithDigest).toContain('高频涂改热区 C4(擦除3次)');
+    expect(partsWithDigest).toContain('Prioritize inspecting and resolving');
+
+    const withoutDigest = buildGeminiRequestBody(
+      SAMPLE_SNAPSHOT,
+      'qa-annotate',
+      '帮我检查',
+      '   ',
+    );
+    const partsClean = (
+      (withoutDigest.contents as Array<{ parts: Array<{ text?: string }> }>)[0]!.parts[0]!.text ?? ''
+    );
+    expect(partsClean).not.toContain('PROCESS TELEMETRY CONTEXT');
   });
 });

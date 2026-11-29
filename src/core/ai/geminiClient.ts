@@ -26,12 +26,14 @@ export function buildAnalysisPrompt(
   width: number,
   height: number,
   userPrompt?: string,
+  telemetryDigest?: string,
 ): string {
   return buildUnifiedScanInstruction({
     mode,
     width,
     height,
     userPrompt,
+    telemetryDigest,
     isVisionInput: true,
   });
 }
@@ -40,6 +42,7 @@ export function buildGeminiRequestBody(
   snapshot: GridSnapshotResult,
   mode: AnalysisMode,
   userPrompt?: string,
+  telemetryDigest?: string,
 ): Record<string, unknown> {
   return {
     contents: [
@@ -47,7 +50,13 @@ export function buildGeminiRequestBody(
         role: 'user',
         parts: [
           {
-            text: buildAnalysisPrompt(mode, snapshot.width, snapshot.height, userPrompt),
+            text: buildAnalysisPrompt(
+              mode,
+              snapshot.width,
+              snapshot.height,
+              userPrompt,
+              telemetryDigest,
+            ),
           },
           {
             inline_data: {
@@ -197,6 +206,7 @@ export interface AnalyzeCanvasOptions {
   readonly snapshot: GridSnapshotResult;
   readonly mode: AnalysisMode;
   readonly userPrompt?: string;
+  readonly telemetryDigest?: string;
   readonly apiKey?: string;
   readonly model?: string;
   readonly signal?: AbortSignal;
@@ -238,6 +248,7 @@ export async function analyzeCanvasWithGemini(
     options.snapshot,
     options.mode,
     options.userPrompt,
+    options.telemetryDigest,
   );
 
   const timeoutMs = options.timeoutMs ?? 45000;

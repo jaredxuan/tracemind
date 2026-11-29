@@ -12,6 +12,7 @@ export function AiScanBar() {
   const activePageId = useCanvasStore((s) => s.activePageId);
   const viewportSize = useCanvasStore((s) => s.viewportSize);
   const theme = useCanvasStore((s) => s.theme);
+  const includeTelemetryDigest = useCanvasStore((s) => s.includeTelemetryDigest);
 
   const activeProviderLabel = useAiTraceStore((s) => s.activeProviderLabel);
   const model = useAiTraceStore((s) => s.model);
@@ -39,6 +40,7 @@ export function AiScanBar() {
       width: viewportSize.width,
       height: viewportSize.height,
       theme,
+      includeTelemetryDigest,
     });
   };
 

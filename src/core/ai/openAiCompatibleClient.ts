@@ -24,13 +24,16 @@ import {
 export function buildDeepSeekPrompts(
   summary: CanvasGeometrySummary,
   mode: AnalysisMode,
+  telemetryDigest?: string,
 ): { readonly systemPrompt: string; readonly userPrompt: string } {
+  const trimmedTelemetry = telemetryDigest?.trim() ?? '';
   const systemPrompt = [
     buildUnifiedScanInstruction({
       mode,
       width: summary.width,
       height: summary.height,
       userPrompt: summary.userPrompt,
+      telemetryDigest: trimmedTelemetry || undefined,
       isVisionInput: false,
     }),
     'Output strictly valid JSON only, with no markdown code fences or commentary outside the JSON object.',
@@ -38,6 +41,7 @@ export function buildDeepSeekPrompts(
 
   const userPrompt = [
     'Analyze the user drawing described by the local stroke geometry digest below and output strict JSON with diagnosis, tracePaths, and traceLabels.',
+    ...(trimmedTelemetry ? ['', `作画过程遥测上下文：${trimmedTelemetry}`] : []),
     '',
     summary.promptText,
   ].join('\n');
@@ -50,6 +54,7 @@ export function buildOpenAiCompatibleRequestBody(options: {
   readonly snapshot?: GridSnapshotResult;
   readonly supportsVision?: boolean;
   readonly userPrompt?: string;
+  readonly telemetryDigest?: string;
   readonly mode: AnalysisMode;
   readonly model: string;
   readonly endpoint?: string;
@@ -62,6 +67,7 @@ export function buildOpenAiCompatibleRequestBody(options: {
       width: options.snapshot.width,
       height: options.snapshot.height,
       userPrompt: options.userPrompt,
+      telemetryDigest: options.telemetryDigest,
       isVisionInput: true,
     });
 
@@ -102,7 +108,11 @@ export function buildOpenAiCompatibleRequestBody(options: {
     );
   }
 
-  const { systemPrompt, userPrompt } = buildDeepSeekPrompts(options.summary, options.mode);
+  const { systemPrompt, userPrompt } = buildDeepSeekPrompts(
+    options.summary,
+    options.mode,
+    options.telemetryDigest,
+  );
   const endpointLower = (options.endpoint ?? '').toLowerCase();
   const includeJsonObjectFormat =
     !options.endpoint ||
@@ -157,6 +167,7 @@ export interface AnalyzeCanvasWithOpenAiOptions {
   readonly snapshot?: GridSnapshotResult;
   readonly supportsVision?: boolean;
   readonly userPrompt?: string;
+  readonly telemetryDigest?: string;
   readonly mode: AnalysisMode;
   readonly apiKey?: string;
   readonly endpoint?: string;
@@ -210,6 +221,9 @@ export async function analyzeCanvasWithOpenAiCompatible(
     ...(options.snapshot ? { snapshot: options.snapshot } : {}),
     supportsVision,
     ...(options.userPrompt !== undefined ? { userPrompt: options.userPrompt } : {}),
+    ...(options.telemetryDigest !== undefined
+      ? { telemetryDigest: options.telemetryDigest }
+      : {}),
     mode: options.mode,
     model,
     endpoint,

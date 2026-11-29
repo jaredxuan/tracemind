@@ -8,6 +8,7 @@ export function AiPromptBar() {
   const activePageId = useCanvasStore((s) => s.activePageId);
   const viewportSize = useCanvasStore((s) => s.viewportSize);
   const theme = useCanvasStore((s) => s.theme);
+  const includeTelemetryDigest = useCanvasStore((s) => s.includeTelemetryDigest);
 
   const activeProviderLabel = useAiTraceStore((s) => s.activeProviderLabel);
   const supportsVision = useAiTraceStore((s) => s.supportsVision);
@@ -34,6 +35,7 @@ export function AiPromptBar() {
       width: viewportSize.width,
       height: viewportSize.height,
       theme,
+      includeTelemetryDigest,
     });
   };
 

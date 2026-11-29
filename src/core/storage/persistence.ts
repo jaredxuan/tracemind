@@ -46,6 +46,7 @@ export function createDefaultPreferences(activePageId: string | null = null): Wo
     strokeSmoothing: 0.5,
     confirmBeforeClear: true,
     defaultNewPageBackground: 'inherit',
+    includeTelemetryDigest: true,
   };
 }
 

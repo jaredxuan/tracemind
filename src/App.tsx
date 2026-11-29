@@ -3,6 +3,10 @@ import { AiPromptBar } from './components/AiPromptBar.tsx';
 import { AiScanBar } from './components/AiScanBar.tsx';
 import { CanvasViewport } from './components/CanvasViewport.tsx';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
+import {
+  FrictionHeatmapLayer,
+  FrictionHeatmapToggle,
+} from './components/FrictionHeatmapLayer.tsx';
 import { PageSwitcher } from './components/PageSwitcher.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { TraceControlPanel } from './components/TraceControlPanel.tsx';
@@ -34,12 +38,14 @@ export function App() {
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-stone-50 dark:bg-[#0f1117]">
       <CanvasViewport />
+      <FrictionHeatmapLayer />
       <TraceLayer />
       <PageSwitcher />
       <TraceEvaluationHud />
       <AiScanBar />
       <TraceControlPanel />
       <ZoomControlCapsule />
+      <FrictionHeatmapToggle />
 
       {/* Unified Centered Bottom Dock: Persistent AI Prompt Bar + Floating Drawing Toolbar */}
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 w-full max-w-[95vw] pointer-events-none">

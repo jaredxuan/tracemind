@@ -2,6 +2,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 let useCanvasStore: typeof import('../useCanvasStore.ts').useCanvasStore;
+let useTelemetryStore: typeof import('../useTelemetryStore.ts').useTelemetryStore;
 
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'indexedDB', {
@@ -10,6 +11,7 @@ beforeAll(async () => {
     writable: true,
   });
   ({ useCanvasStore } = await import('../useCanvasStore.ts'));
+  ({ useTelemetryStore } = await import('../useTelemetryStore.ts'));
 });
 
 describe('useCanvasStore.duplicatePage', () => {
@@ -83,5 +85,38 @@ describe('useCanvasStore.duplicatePage', () => {
       offsetX: 0,
       offsetY: 0,
     });
+  });
+
+  it('tracks undo/erase telemetry in memory and resets on clearCurrentPage and switchPage', async () => {
+    const store = useCanvasStore.getState();
+    store.setViewportSize({ width: 1000, height: 1000 });
+    expect(useCanvasStore.getState().includeTelemetryDigest).toBe(true);
+    expect(useTelemetryStore.getState().showFrictionHeatmap).toBe(false);
+
+    // Draw & Undo twice in C4 (250, 350) -> triggers high-friction undo hotzone
+    store.commitStroke([
+      { x: 240, y: 340, pressure: 0.5, t: 0 },
+      { x: 260, y: 360, pressure: 0.5, t: 20 },
+    ]);
+    store.undo();
+
+    store.commitStroke([
+      { x: 245, y: 345, pressure: 0.5, t: 0 },
+      { x: 265, y: 365, pressure: 0.5, t: 20 },
+    ]);
+    store.undo();
+
+    expect(useTelemetryStore.getState().hasAnomaly).toBe(true);
+    expect(useTelemetryStore.getState().promptDigest).toContain('C4');
+    expect(useTelemetryStore.getState().cellHeatScores['C4']).toBeGreaterThanOrEqual(0.55);
+
+    // Draw one stroke then clearCurrentPage -> resets telemetry
+    store.commitStroke([
+      { x: 240, y: 340, pressure: 0.5, t: 0 },
+      { x: 260, y: 360, pressure: 0.5, t: 20 },
+    ]);
+    store.clearCurrentPage();
+    expect(useTelemetryStore.getState().hasAnomaly).toBe(false);
+    expect(useTelemetryStore.getState().promptDigest).toBe('');
   });
 });

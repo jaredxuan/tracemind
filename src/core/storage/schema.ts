@@ -34,4 +34,5 @@ export interface WorkspacePreferences {
   readonly strokeSmoothing?: number;
   readonly confirmBeforeClear?: boolean;
   readonly defaultNewPageBackground?: NewPageBackgroundMode;
+  readonly includeTelemetryDigest?: boolean;
 }

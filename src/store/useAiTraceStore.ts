@@ -28,6 +28,7 @@ import {
   buildStrokeGeometrySummary,
   captureGridSnapshot,
 } from '../core/vision/index.ts';
+import { useTelemetryStore } from './useTelemetryStore.ts';
 
 export type ScanStatus = 'idle' | 'scanning' | 'success' | 'error';
 
@@ -52,6 +53,8 @@ export interface RunScanParams {
   readonly width: number;
   readonly height: number;
   readonly theme: ThemeMode;
+  readonly includeTelemetryDigest?: boolean;
+  readonly telemetryDigest?: string;
 }
 
 export interface SaveProviderSettingsParams {
@@ -420,7 +423,15 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
     set(readProviderSummary(get().activeProvider));
   },
 
-  runScan: async ({ pageId, strokes, width, height, theme }) => {
+  runScan: async ({
+    pageId,
+    strokes,
+    width,
+    height,
+    theme,
+    includeTelemetryDigest,
+    telemetryDigest,
+  }) => {
     const provider = get().activeProvider;
     const cfg = loadProviderConfig(provider);
 
@@ -459,6 +470,12 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
 
     const mode = get().analysisMode;
     const userPrompt = get().userPrompt;
+    const resolvedTelemetryDigest =
+      telemetryDigest !== undefined
+        ? telemetryDigest.trim()
+        : includeTelemetryDigest !== false
+          ? useTelemetryStore.getState().compileForPage(pageId).promptDigest
+          : '';
 
     set({
       scanStatus: 'scanning',
@@ -482,6 +499,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           snapshot,
           mode,
           userPrompt,
+          ...(resolvedTelemetryDigest ? { telemetryDigest: resolvedTelemetryDigest } : {}),
           apiKey: cfg.apiKey,
           model: cfg.model,
           signal: controller.signal,
@@ -499,6 +517,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           snapshot,
           supportsVision: true,
           userPrompt,
+          ...(resolvedTelemetryDigest ? { telemetryDigest: resolvedTelemetryDigest } : {}),
           mode,
           apiKey: cfg.apiKey,
           endpoint: cfg.endpoint,
@@ -518,6 +537,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           summary,
           supportsVision: false,
           userPrompt,
+          ...(resolvedTelemetryDigest ? { telemetryDigest: resolvedTelemetryDigest } : {}),
           mode,
           apiKey: cfg.apiKey,
           endpoint: cfg.endpoint,

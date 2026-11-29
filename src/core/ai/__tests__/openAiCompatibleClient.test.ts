@@ -205,4 +205,49 @@ describe('analyzeCanvasWithOpenAiCompatible', () => {
       }),
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_BALANCE', status: 402 });
   });
+
+  it('injects telemetry digest into both OpenAI vision system prompt and DeepSeek text fallback prompts', () => {
+    const digest = '认知摩擦摘要：高频涂改热区 C4(擦除3次)、运笔抖动段 E6';
+    const textBody = buildOpenAiCompatibleRequestBody({
+      summary: {
+        width: 1000,
+        height: 800,
+        cols: 10,
+        rows: 10,
+        strokeCount: 1,
+        occupiedCells: ['C4'],
+        overallBounds: { minX: 200, minY: 300, maxX: 280, maxY: 360 },
+        descriptors: [],
+        junctions: [],
+        userPrompt: '',
+        promptText: 'Canvas Space: 1000x800px',
+      },
+      mode: 'stem-solver',
+      model: 'deepseek-chat',
+      telemetryDigest: digest,
+    });
+    const textMsgs = textBody.messages as Array<{ role: string; content: string }>;
+    expect(textMsgs[0]?.content).toContain('PROCESS TELEMETRY CONTEXT');
+    expect(textMsgs[0]?.content).toContain(digest);
+    expect(textMsgs[1]?.content).toContain(digest);
+
+    const visionBody = buildOpenAiCompatibleRequestBody({
+      snapshot: {
+        base64Data: 'AQID',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,AQID',
+        width: 1000,
+        height: 800,
+        cols: 10,
+        rows: 10,
+      },
+      supportsVision: true,
+      mode: 'art-redline',
+      model: 'gpt-4o',
+      telemetryDigest: digest,
+    });
+    const visionSys = (visionBody.messages as Array<{ content: string }>)[0]!.content;
+    expect(visionSys).toContain('PROCESS TELEMETRY CONTEXT');
+    expect(visionSys).toContain(digest);
+  });
 });

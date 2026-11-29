@@ -39,6 +39,7 @@ import {
 } from '../core/storage/index.ts';
 import type { WorkspaceBackupPageEntry } from '../core/export/index.ts';
 import { useAiTraceStore } from './useAiTraceStore.ts';
+import { useTelemetryStore } from './useTelemetryStore.ts';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 export type WorkspaceManagerTab = 'files' | 'export';
@@ -75,6 +76,7 @@ export interface CanvasStoreState {
   readonly strokeSmoothing: number;
   readonly confirmBeforeClear: boolean;
   readonly defaultNewPageBackground: NewPageBackgroundMode;
+  readonly includeTelemetryDigest: boolean;
 
   readonly folders: readonly FolderDocument[];
   readonly pages: readonly PageDocument[];
@@ -105,6 +107,7 @@ export interface CanvasStoreState {
   setStrokeSmoothing: (smoothing: number) => void;
   setConfirmBeforeClear: (confirm: boolean) => void;
   setDefaultNewPageBackground: (mode: NewPageBackgroundMode) => void;
+  setIncludeTelemetryDigest: (enabled: boolean) => void;
   resetPreferencesToDefaults: () => void;
 
   commitStroke: (points: readonly StrokePoint[]) => void;
@@ -166,6 +169,7 @@ function buildPreferencesSnapshot(state: CanvasStoreState): WorkspacePreferences
     strokeSmoothing: state.strokeSmoothing,
     confirmBeforeClear: state.confirmBeforeClear,
     defaultNewPageBackground: state.defaultNewPageBackground,
+    includeTelemetryDigest: state.includeTelemetryDigest,
   };
 }
 
@@ -241,6 +245,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     strokeSmoothing: 0.5,
     confirmBeforeClear: true,
     defaultNewPageBackground: 'inherit',
+    includeTelemetryDigest: true,
 
     folders: [],
     pages: [],
@@ -277,6 +282,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
             confirmBeforeClear: workspace.preferences.confirmBeforeClear ?? true,
             defaultNewPageBackground:
               workspace.preferences.defaultNewPageBackground ?? 'inherit',
+            includeTelemetryDigest:
+              workspace.preferences.includeTelemetryDigest ?? true,
             folders: workspace.folders,
             pages: workspace.pages,
             activePageId: workspace.activePageId,
@@ -285,6 +292,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
             canRedo: historyManager.canRedo(workspace.activePageId),
           });
           useAiTraceStore.getState().syncActivePage(workspace.activePageId);
+          useTelemetryStore.getState().syncActivePage(workspace.activePageId);
         } catch (error: unknown) {
           const fallbackPage = createDefaultPage(0);
           const message =
@@ -302,6 +310,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
             strokes: [],
           });
           useAiTraceStore.getState().syncActivePage(fallbackPage.id);
+          useTelemetryStore.getState().syncActivePage(fallbackPage.id);
         } finally {
           hydratePromise = null;
         }
@@ -485,6 +494,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       persistPreferences();
     },
 
+    setIncludeTelemetryDigest: (includeTelemetryDigest) => {
+      set({ includeTelemetryDigest });
+      persistPreferences();
+    },
+
     resetPreferencesToDefaults: () => {
       const defaults = createDefaultPreferences(get().activePageId || null);
       syncDocumentThemeClass(defaults.theme);
@@ -499,6 +513,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         strokeSmoothing: defaults.strokeSmoothing ?? 0.5,
         confirmBeforeClear: defaults.confirmBeforeClear ?? true,
         defaultNewPageBackground: defaults.defaultNewPageBackground ?? 'inherit',
+        includeTelemetryDigest: defaults.includeTelemetryDigest ?? true,
       });
       persistPreferences();
     },
@@ -536,6 +551,16 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canUndo: historyManager.canUndo(state.activePageId),
         canRedo: historyManager.canRedo(state.activePageId),
       });
+
+      useTelemetryStore
+        .getState()
+        .recordStroke(
+          state.activePageId,
+          stroke,
+          state.viewportSize.width,
+          state.viewportSize.height,
+          stroke.createdAt,
+        );
 
       persistDelta(result.delta);
     },
@@ -589,11 +614,19 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canRedo: historyManager.canRedo(state.activePageId),
       });
 
+      useTelemetryStore.getState().recordErase(
+        state.activePageId,
+        targets.map((entry) => entry.stroke),
+        state.viewportSize.width,
+        state.viewportSize.height,
+      );
+
       persistDelta(result.delta);
     },
 
     clearCurrentPage: () => {
       const state = get();
+      useTelemetryStore.getState().resetPage(state.activePageId);
       if (state.strokes.length === 0) {
         return;
       }
@@ -615,6 +648,19 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       const result = historyManager.undo(state.activePageId, state.strokes);
       if (!result) {
         return;
+      }
+
+      if (result.delta.deleteIds.length > 0) {
+        const deletedIdSet = new Set(result.delta.deleteIds);
+        const undoneStrokes = state.strokes.filter((s) => deletedIdSet.has(s.id));
+        useTelemetryStore
+          .getState()
+          .recordUndo(
+            state.activePageId,
+            undoneStrokes,
+            state.viewportSize.width,
+            state.viewportSize.height,
+          );
       }
 
       set({
@@ -785,6 +831,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         resolvedFolderId,
       );
 
+      useTelemetryStore.getState().resetPage(state.activePageId);
       set({
         pages: [...state.pages, newPage],
         activePageId: newPage.id,
@@ -794,6 +841,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canRedo: false,
       });
       useAiTraceStore.getState().syncActivePage(newPage.id);
+      useTelemetryStore.getState().resetPage(newPage.id);
 
       const prefs = buildPreferencesSnapshot(get());
       await enqueueWrite(async () => {
@@ -846,6 +894,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
           : {}),
       }));
 
+      useTelemetryStore.getState().resetPage(latestState.activePageId);
       set({
         pages: [...latestState.pages, duplicatedPage],
         activePageId: duplicatedPage.id,
@@ -856,6 +905,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canRedo: historyManager.canRedo(duplicatedPage.id),
       });
       useAiTraceStore.getState().syncActivePage(duplicatedPage.id);
+      useTelemetryStore.getState().resetPage(duplicatedPage.id);
 
       const prefs = buildPreferencesSnapshot(get());
       await enqueueWrite(async () => {
@@ -874,6 +924,10 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       if (!state.pages.some((page) => page.id === pageId)) {
         return;
       }
+
+      const prevPageId = state.activePageId;
+      useTelemetryStore.getState().resetPage(prevPageId);
+      useTelemetryStore.getState().resetPage(pageId);
 
       const requestId = ++activeSwitchRequestId;
       set({
@@ -974,6 +1028,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canRedo: historyManager.canRedo(nextActiveId),
       });
       useAiTraceStore.getState().removePageData(pageId, nextActiveId);
+      useTelemetryStore.getState().resetPage(pageId);
+      useTelemetryStore.getState().syncActivePage(nextActiveId);
 
       const prefs = buildPreferencesSnapshot(get());
       await enqueueWrite(async () => {
@@ -1034,6 +1090,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         canRedo: historyManager.canRedo(firstImported.page.id),
       });
       useAiTraceStore.getState().syncActivePage(firstImported.page.id);
+      useTelemetryStore.getState().resetPage(state.activePageId);
+      useTelemetryStore.getState().resetPage(firstImported.page.id);
 
       const prefs = buildPreferencesSnapshot(get());
       await enqueueWrite(async () => {

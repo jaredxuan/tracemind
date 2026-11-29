@@ -114,6 +114,8 @@ export function SettingsModal() {
   const setStrokeSmoothing = useCanvasStore((s) => s.setStrokeSmoothing);
   const confirmBeforeClear = useCanvasStore((s) => s.confirmBeforeClear);
   const setConfirmBeforeClear = useCanvasStore((s) => s.setConfirmBeforeClear);
+  const includeTelemetryDigest = useCanvasStore((s) => s.includeTelemetryDigest);
+  const setIncludeTelemetryDigest = useCanvasStore((s) => s.setIncludeTelemetryDigest);
   const resetPreferencesToDefaults = useCanvasStore((s) => s.resetPreferencesToDefaults);
 
   // Tab A (AI Model & Endpoint) local form state
@@ -1133,7 +1135,15 @@ export function SettingsModal() {
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
+                <div className="pt-2 border-t border-zinc-200/70 dark:border-zinc-800 space-y-3">
+                  <SettingToggleRow
+                    testId="settings-telemetry-digest-toggle"
+                    label="AI 扫描附带过程遥测摘要"
+                    description="自动汇总高频擦除热区、思考停顿与运笔抖动上下文给 AI，优先回应卡壳难点"
+                    checked={includeTelemetryDigest}
+                    onChange={setIncludeTelemetryDigest}
+                    icon={<Activity className="w-3.5 h-3.5 text-orange-500 shrink-0" />}
+                  />
                   <SettingToggleRow
                     testId="settings-confirm-clear-toggle"
                     label="清空当前页前二次点击确认"
