@@ -1,4 +1,4 @@
-import { ANALYSIS_MODE_META, type AnalysisMode } from './types.ts';
+import { ANALYSIS_MODE_META, type AnalysisMode, type GuidanceMode } from './types.ts';
 
 export interface UnifiedPromptParams {
   readonly mode: AnalysisMode;
@@ -6,11 +6,20 @@ export interface UnifiedPromptParams {
   readonly height: number;
   readonly userPrompt?: string | undefined;
   readonly telemetryDigest?: string | undefined;
+  readonly guidanceMode?: GuidanceMode | undefined;
   readonly isVisionInput: boolean;
 }
 
 export function buildUnifiedScanInstruction(params: UnifiedPromptParams): string {
-  const { mode, width, height, userPrompt, telemetryDigest, isVisionInput } = params;
+  const {
+    mode,
+    width,
+    height,
+    userPrompt,
+    telemetryDigest,
+    guidanceMode = 'standard',
+    isVisionInput,
+  } = params;
   const trimmedPrompt = userPrompt?.trim() ?? '';
   const trimmedTelemetry = telemetryDigest?.trim() ?? '';
   const defaultColor = ANALYSIS_MODE_META[mode].defaultStrokeColor;
@@ -59,15 +68,28 @@ export function buildUnifiedScanInstruction(params: UnifiedPromptParams): string
     'Output MUST be a strict JSON object matching:',
     '{',
     '  "diagnosis": string (clear explanation & summary in Simplified Chinese),',
-    '  "tracePaths": [{ "d": string (valid absolute SVG path inside 0..width x 0..height), "stepLabel": string, "color"?: hex }],',
-    '  "traceLabels": [{ "text": string, "x": number, "y": number, "color": hex, "fontSize": number (14..36), "stepIndex": integer (0-based step when it appears) }]',
+    '  "tracePaths": [{ "d": string (valid absolute SVG path inside 0..width x 0..height), "stepLabel": string, "color"?: hex, "tier"?: 1|2|3, "hint"?: string }],',
+    '  "traceLabels": [{ "text": string, "x": number, "y": number, "color": hex, "fontSize": number (14..36), "stepIndex": integer (0-based step when it appears), "tier"?: 1|2|3, "hint"?: string }]',
     '}',
     `Default accent color for this mode: "${defaultColor}".`,
     'Ensure every tracePaths[i].d and traceLabels[i].(x, y) stays inside the canvas bounds and avoids colliding with existing ink.',
-    'Write "diagnosis", "stepLabel", and "traceLabels[].text" in concise Simplified Chinese (简体中文) or standard math notation.',
+    'Write "diagnosis", "stepLabel", "hint", and "traceLabels[].text" in concise Simplified Chinese (简体中文) or standard math notation.',
   ]
     .filter(Boolean)
     .join('\n');
+
+  const socraticSection =
+    guidanceMode === 'socratic'
+      ? [
+          'SOCRATIC 3-TIER SCAFFOLDING PROTOCOL (苏格拉底三层渐进脚手架规范):',
+          '- The user selected Socratic Guided Mode: NEVER spoil the complete solution or final contour at once in early steps.',
+          '- Structure ALL "tracePaths" and "traceLabels" in ascending order of "tier" (1 -> 2 -> 3) with a short Socratic guiding question/clue in "hint":',
+          '  * tier: 1 = 破题锚点 / 关键落脚点 (anchor dots, key vertex/part anchor, plus an inspiring guiding question in "hint" — NO full answer yet).',
+          '  * tier: 2 = 方向趋势 / 骨架辅助线 (directional vector, center axis, structural trend line with a scaffold "hint").',
+          '  * tier: 3 = 完整精解路径与最终结论标签 (complete final auxiliary lines, final numeric/text answer, full redline fix).',
+          '- Ensure every tier (1, 2, 3) is represented cleanly when multiple steps are returned.',
+        ].join('\n')
+      : '';
 
   const telemetrySection = trimmedTelemetry
     ? [
@@ -77,7 +99,13 @@ export function buildUnifiedScanInstruction(params: UnifiedPromptParams): string
       ].join('\n')
     : '';
 
-  return [modeInstructions, antiRedrawRule, telemetrySection, coordAndSchemaSpec]
+  return [
+    modeInstructions,
+    antiRedrawRule,
+    socraticSection,
+    telemetrySection,
+    coordAndSchemaSpec,
+  ]
     .filter(Boolean)
     .join('\n\n');
 }

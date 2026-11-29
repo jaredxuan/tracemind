@@ -17,6 +17,7 @@ import {
   type AiProviderId,
   type AnalysisMode,
   type GeminiScanResult,
+  type GuidanceMode,
 } from './types.ts';
 
 export const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -27,6 +28,7 @@ export function buildAnalysisPrompt(
   height: number,
   userPrompt?: string,
   telemetryDigest?: string,
+  guidanceMode?: GuidanceMode,
 ): string {
   return buildUnifiedScanInstruction({
     mode,
@@ -34,6 +36,7 @@ export function buildAnalysisPrompt(
     height,
     userPrompt,
     telemetryDigest,
+    guidanceMode,
     isVisionInput: true,
   });
 }
@@ -43,6 +46,7 @@ export function buildGeminiRequestBody(
   mode: AnalysisMode,
   userPrompt?: string,
   telemetryDigest?: string,
+  guidanceMode?: GuidanceMode,
 ): Record<string, unknown> {
   return {
     contents: [
@@ -56,6 +60,7 @@ export function buildGeminiRequestBody(
               snapshot.height,
               userPrompt,
               telemetryDigest,
+              guidanceMode,
             ),
           },
           {
@@ -98,6 +103,14 @@ export function buildGeminiRequestBody(
                   type: 'STRING',
                   description: 'Optional hex stroke color such as #10b981 or #f43f5e.',
                 },
+                tier: {
+                  type: 'INTEGER',
+                  description: 'Optional Socratic cognitive tier (1=anchor, 2=skeleton, 3=solution).',
+                },
+                hint: {
+                  type: 'STRING',
+                  description: 'Optional concise Simplified Chinese Socratic guiding clue/question.',
+                },
               },
               required: ['d', 'stepLabel'],
             },
@@ -132,6 +145,14 @@ export function buildGeminiRequestBody(
                 stepIndex: {
                   type: 'INTEGER',
                   description: 'Zero-based step index synchronizing label appearance.',
+                },
+                tier: {
+                  type: 'INTEGER',
+                  description: 'Optional Socratic cognitive tier (1=anchor, 2=skeleton, 3=solution).',
+                },
+                hint: {
+                  type: 'STRING',
+                  description: 'Optional concise Simplified Chinese Socratic guiding clue/question.',
                 },
               },
               required: ['text', 'x', 'y', 'color', 'fontSize', 'stepIndex'],
@@ -207,6 +228,7 @@ export interface AnalyzeCanvasOptions {
   readonly mode: AnalysisMode;
   readonly userPrompt?: string;
   readonly telemetryDigest?: string;
+  readonly guidanceMode?: GuidanceMode;
   readonly apiKey?: string;
   readonly model?: string;
   readonly signal?: AbortSignal;
@@ -249,6 +271,7 @@ export async function analyzeCanvasWithGemini(
     options.mode,
     options.userPrompt,
     options.telemetryDigest,
+    options.guidanceMode,
   );
 
   const timeoutMs = options.timeoutMs ?? 45000;

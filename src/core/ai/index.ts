@@ -17,7 +17,9 @@ export {
   type BuiltinProviderId,
   type GeminiErrorCode,
   type GeminiScanResult,
+  type GuidanceMode,
   type OpenAiCompatiblePreset,
+  type SocraticTier,
   type TraceLabelItem,
   type TracePathStep,
 } from './types.ts';
@@ -75,6 +77,7 @@ export {
 } from './settings.ts';
 
 export {
+  computeBalancedTier,
   computeTotalTraceSteps,
   isValidSvgPathData,
   mapHttpFailureToAiError,

@@ -5,7 +5,6 @@ import {
   analyzeCanvasWithGemini,
   analyzeCanvasWithOpenAiCompatible,
   clearStoredApiKey,
-  computeTotalTraceSteps,
   deleteCustomProvider,
   listAllProviders,
   loadActiveProvider,
@@ -20,10 +19,23 @@ import {
   type AiProviderId,
   type AiScanResult,
   type AnalysisMode,
+  type GuidanceMode,
   type ProviderConfigSnapshot,
 } from '../core/ai/index.ts';
 import type { Stroke, ThemeMode } from '../core/canvas/index.ts';
-import type { TraceScoreResult } from '../core/evaluation/index.ts';
+import {
+  createHeadlessSvgGeometry,
+  createInitialAdaptiveState,
+  escalateAdaptiveTier,
+  evaluateAdaptiveFrictionChange,
+  evaluateAdaptiveStrokeStep,
+  sampleSvgReferencePaths,
+  selectTraceForTier,
+  setAdaptiveGuidanceMode,
+  toggleAdaptiveMicroDrill,
+  type AdaptiveControllerState,
+  type TraceScoreResult,
+} from '../core/evaluation/index.ts';
 import {
   buildStrokeGeometrySummary,
   captureGridSnapshot,
@@ -89,6 +101,7 @@ interface StoredTraceUiPrefs {
   readonly traceOpacity?: number;
   readonly tracePlaybackSpeed?: TracePlaybackSpeed;
   readonly deviationThresholdPx?: number;
+  readonly guidanceMode?: GuidanceMode;
 }
 
 function loadTraceUiPrefs(): Required<StoredTraceUiPrefs> {
@@ -96,6 +109,7 @@ function loadTraceUiPrefs(): Required<StoredTraceUiPrefs> {
     traceOpacity: 88,
     tracePlaybackSpeed: 1,
     deviationThresholdPx: 18,
+    guidanceMode: 'standard',
   };
   if (typeof window === 'undefined') {
     return defaults;
@@ -119,6 +133,8 @@ function loadTraceUiPrefs(): Required<StoredTraceUiPrefs> {
         Number.isFinite(parsed.deviationThresholdPx)
           ? Math.max(8, Math.min(40, Math.round(parsed.deviationThresholdPx)))
           : defaults.deviationThresholdPx,
+      guidanceMode:
+        parsed.guidanceMode === 'socratic' ? 'socratic' : 'standard',
     };
   } catch {
     return defaults;
@@ -141,6 +157,7 @@ export interface AiTraceStoreState {
   readonly activeProviderLabel: string;
   readonly protocol: AiProtocol;
   readonly analysisMode: AnalysisMode;
+  readonly guidanceMode: GuidanceMode;
   readonly hasApiKey: boolean;
   readonly isConfigured: boolean;
   readonly maskedApiKey: string;
@@ -158,6 +175,8 @@ export interface AiTraceStoreState {
   readonly activePageId: string;
   readonly sessionsByPage: Readonly<Record<string, TraceSession>>;
   readonly practiceByPage: Readonly<Record<string, PagePracticeState>>;
+  readonly adaptiveByPage: Readonly<Record<string, AdaptiveControllerState>>;
+  readonly adaptiveState: AdaptiveControllerState;
   readonly traceVisible: boolean;
   readonly traceOpacity: number;
   readonly tracePlaybackSpeed: TracePlaybackSpeed;
@@ -171,6 +190,7 @@ export interface AiTraceStoreState {
   readonly evaluationResult: TraceScoreResult | null;
 
   setAnalysisMode: (mode: AnalysisMode) => void;
+  setGuidanceMode: (mode: GuidanceMode) => void;
   setActiveProvider: (provider: AiProviderId) => void;
   setUserPrompt: (prompt: string) => void;
 
@@ -188,6 +208,15 @@ export interface AiTraceStoreState {
     width: number;
     height: number;
     baselineStrokeIds?: readonly string[];
+  }) => void;
+  startInteractiveDemoSession: (params: {
+    pageId: string;
+    width: number;
+    height: number;
+    result: AiScanResult;
+    baselineStrokeIds: readonly string[];
+    userPrompt: string;
+    anchorHintSummary: string;
   }) => void;
   cancelScan: () => void;
   dismissError: () => void;
@@ -207,6 +236,16 @@ export interface AiTraceStoreState {
   toggleHighlightDeviations: () => void;
   setEvaluationResult: (result: TraceScoreResult | null) => void;
   resetPracticeBaseline: (pageId: string, currentStrokeIds: readonly string[]) => void;
+
+  escalateTierManual: () => void;
+  evaluateAdaptivePracticeStroke: (
+    latestStroke: Stroke,
+    canvasWidth: number,
+    canvasHeight: number,
+  ) => void;
+  syncTelemetryFrictionAdaptive: (canvasWidth: number, canvasHeight: number) => void;
+  toggleMicroDrill: (segmentId?: string) => void;
+  dismissAdaptiveFeedback: () => void;
 
   play: (totalSteps: number) => void;
   pause: () => void;
@@ -247,12 +286,33 @@ const initialProvider = loadActiveProvider();
 const initialSummary = readProviderSummary(initialProvider);
 const initialTracePrefs = loadTraceUiPrefs();
 
+function buildCurrentHotZoneSnapshot(): Record<string, number> {
+  const snapshot: Record<string, number> = {};
+  for (const zone of useTelemetryStore.getState().latestDigest.hotEraseUndoZones) {
+    snapshot[zone.cell] = zone.totalCount;
+  }
+  return snapshot;
+}
+
 function buildSessionCommitState(
   state: AiTraceStoreState,
   session: TraceSession,
   closeSettings = false,
+  options?: {
+    guidanceModeOverride?: GuidanceMode;
+    practiceEnabledOverride?: boolean;
+    highlightDeviationsOverride?: boolean;
+    adaptiveStateOverride?: AdaptiveControllerState;
+    userPromptOverride?: string;
+    analysisModeOverride?: AnalysisMode;
+  },
 ): Partial<AiTraceStoreState> {
   const { pageId } = session;
+  const resolvedGuidanceMode = options?.guidanceModeOverride ?? state.guidanceMode;
+  const nextAdaptiveForPage =
+    options?.adaptiveStateOverride ??
+    createInitialAdaptiveState(resolvedGuidanceMode, buildCurrentHotZoneSnapshot());
+
   const nextSessions = {
     ...state.sessionsByPage,
     [pageId]: session,
@@ -261,10 +321,16 @@ function buildSessionCommitState(
     ...state.practiceByPage,
     [pageId]: {
       practiceModeEnabled:
-        state.practiceByPage[pageId]?.practiceModeEnabled ?? false,
-      highlightDeviations: false,
+        options?.practiceEnabledOverride ??
+        state.practiceByPage[pageId]?.practiceModeEnabled ??
+        false,
+      highlightDeviations: options?.highlightDeviationsOverride ?? false,
       evaluationResult: null,
     },
+  };
+  const nextAdaptiveByPage = {
+    ...state.adaptiveByPage,
+    [pageId]: nextAdaptiveForPage,
   };
   const settingsReset = closeSettings
     ? { isSettingsOpen: false, settingsTargetProvider: null }
@@ -279,22 +345,29 @@ function buildSessionCommitState(
       scanError: null,
       sessionsByPage: nextSessions,
       practiceByPage: nextPracticeByPage,
+      adaptiveByPage: nextAdaptiveByPage,
     };
   }
 
   return {
     ...settingsReset,
+    ...(options?.guidanceModeOverride ? { guidanceMode: options.guidanceModeOverride } : {}),
+    ...(options?.analysisModeOverride ? { analysisMode: options.analysisModeOverride } : {}),
+    ...(options?.userPromptOverride !== undefined ? { userPrompt: options.userPromptOverride } : {}),
     scanStatus: 'success',
     scanError: null,
     activePageId: pageId,
     sessionsByPage: nextSessions,
     practiceByPage: nextPracticeByPage,
+    adaptiveByPage: nextAdaptiveByPage,
+    adaptiveState: nextAdaptiveForPage,
     traceVisible: true,
     isPlaying: true,
     currentStepIndex: 0,
     playbackRevision: state.playbackRevision + 1,
     isDiagnosisExpanded: true,
-    highlightDeviations: false,
+    practiceModeEnabled: nextPracticeByPage[pageId]!.practiceModeEnabled,
+    highlightDeviations: nextPracticeByPage[pageId]!.highlightDeviations,
     evaluationResult: null,
   };
 }
@@ -306,6 +379,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
   activeProviderLabel: initialSummary.activeProviderLabel,
   protocol: initialSummary.protocol,
   analysisMode: 'qa-annotate',
+  guidanceMode: initialTracePrefs.guidanceMode,
   hasApiKey: initialSummary.hasApiKey,
   isConfigured: initialSummary.isConfigured,
   maskedApiKey: initialSummary.maskedApiKey,
@@ -323,6 +397,8 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
   activePageId: '',
   sessionsByPage: {},
   practiceByPage: {},
+  adaptiveByPage: {},
+  adaptiveState: createInitialAdaptiveState(initialTracePrefs.guidanceMode),
   traceVisible: true,
   traceOpacity: initialTracePrefs.traceOpacity,
   tracePlaybackSpeed: initialTracePrefs.tracePlaybackSpeed,
@@ -336,6 +412,49 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
   evaluationResult: null,
 
   setAnalysisMode: (analysisMode) => set({ analysisMode }),
+
+  setGuidanceMode: (guidanceMode) => {
+    const state = get();
+    saveTraceUiPrefs({
+      traceOpacity: state.traceOpacity,
+      tracePlaybackSpeed: state.tracePlaybackSpeed,
+      deviationThresholdPx: state.deviationThresholdPx,
+      guidanceMode,
+    });
+
+    const nextAdaptive = setAdaptiveGuidanceMode(state.adaptiveState, guidanceMode);
+    const activePageId = state.activePageId;
+    const session = activePageId ? state.sessionsByPage[activePageId] : undefined;
+    const nextAdaptiveByPage = activePageId
+      ? { ...state.adaptiveByPage, [activePageId]: nextAdaptive }
+      : state.adaptiveByPage;
+
+    if (!session) {
+      set({
+        guidanceMode,
+        adaptiveState: nextAdaptive,
+        adaptiveByPage: nextAdaptiveByPage,
+      });
+      return;
+    }
+
+    const displaySlice = selectTraceForTier(
+      session.result.tracePaths,
+      session.result.traceLabels,
+      nextAdaptive.unlockedTier,
+      nextAdaptive.guidanceMode,
+    );
+
+    set({
+      guidanceMode,
+      adaptiveState: nextAdaptive,
+      adaptiveByPage: nextAdaptiveByPage,
+      traceVisible: true,
+      isPlaying: false,
+      currentStepIndex: displaySlice.visibleStepCount,
+      playbackRevision: state.playbackRevision + 1,
+    });
+  },
 
   setActiveProvider: (provider) => {
     saveActiveProvider(provider);
@@ -469,6 +588,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
     activeScanController = controller;
 
     const mode = get().analysisMode;
+    const guidanceMode = get().guidanceMode;
     const userPrompt = get().userPrompt;
     const resolvedTelemetryDigest =
       telemetryDigest !== undefined
@@ -498,6 +618,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           endpointBase: cfg.endpoint,
           snapshot,
           mode,
+          guidanceMode,
           userPrompt,
           ...(resolvedTelemetryDigest ? { telemetryDigest: resolvedTelemetryDigest } : {}),
           apiKey: cfg.apiKey,
@@ -518,6 +639,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           supportsVision: true,
           userPrompt,
           ...(resolvedTelemetryDigest ? { telemetryDigest: resolvedTelemetryDigest } : {}),
+          guidanceMode,
           mode,
           apiKey: cfg.apiKey,
           endpoint: cfg.endpoint,
@@ -538,6 +660,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           supportsVision: false,
           userPrompt,
           ...(resolvedTelemetryDigest ? { telemetryDigest: resolvedTelemetryDigest } : {}),
+          guidanceMode,
           mode,
           apiKey: cfg.apiKey,
           endpoint: cfg.endpoint,
@@ -777,6 +900,57 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
     set((state) => buildSessionCommitState(state, session, true));
   },
 
+  startInteractiveDemoSession: ({
+    pageId,
+    width,
+    height,
+    result,
+    baselineStrokeIds,
+    userPrompt,
+    anchorHintSummary,
+  }) => {
+    const w = Math.max(320, Math.round(width));
+    const h = Math.max(320, Math.round(height));
+    const now = Date.now();
+    const session: TraceSession = {
+      pageId,
+      snapshotWidth: w,
+      snapshotHeight: h,
+      result,
+      baselineStrokeIds: [...baselineStrokeIds],
+      createdAt: now,
+    };
+
+    const initialAdaptive: AdaptiveControllerState = {
+      ...createInitialAdaptiveState('socratic', buildCurrentHotZoneSnapshot()),
+      activeFeedback: {
+        id: `demo-welcome-${now}`,
+        tone: 'info',
+        title: 'v1.1 交互演示已就绪（免 API Key）',
+        message: anchorHintSummary,
+        triggerReason: 'manual-step-change',
+        timestamp: now,
+      },
+    };
+
+    set((state) => {
+      saveTraceUiPrefs({
+        traceOpacity: state.traceOpacity,
+        tracePlaybackSpeed: state.tracePlaybackSpeed,
+        deviationThresholdPx: state.deviationThresholdPx,
+        guidanceMode: 'socratic',
+      });
+      return buildSessionCommitState(state, session, true, {
+        guidanceModeOverride: 'socratic',
+        practiceEnabledOverride: true,
+        highlightDeviationsOverride: true,
+        adaptiveStateOverride: initialAdaptive,
+        userPromptOverride: userPrompt,
+        analysisModeOverride: 'stem-solver',
+      });
+    });
+  },
+
   dismissError: () => set({ scanError: null, scanStatus: 'idle' }),
 
   clearPageTrace: (pageId) =>
@@ -785,9 +959,12 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       delete nextSessions[pageId];
       const nextPractice = { ...state.practiceByPage };
       delete nextPractice[pageId];
+      const nextAdaptiveByPage = { ...state.adaptiveByPage };
+      delete nextAdaptiveByPage[pageId];
       return {
         sessionsByPage: nextSessions,
         practiceByPage: nextPractice,
+        adaptiveByPage: nextAdaptiveByPage,
         ...(state.activePageId === pageId || !state.activePageId
           ? {
               isPlaying: false,
@@ -796,6 +973,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
               practiceModeEnabled: false,
               highlightDeviations: false,
               evaluationResult: null,
+              adaptiveState: createInitialAdaptiveState(state.guidanceMode),
             }
           : {}),
       };
@@ -807,19 +985,28 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       delete nextSessions[pageId];
       const nextPractice = { ...state.practiceByPage };
       delete nextPractice[pageId];
+      const nextAdaptiveByPage = { ...state.adaptiveByPage };
+      delete nextAdaptiveByPage[pageId];
       const nextPagePractice =
         nextPractice[nextActivePageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
+      const nextPageAdaptive =
+        nextAdaptiveByPage[nextActivePageId] ??
+        createInitialAdaptiveState(state.guidanceMode);
       const nextSession = nextSessions[nextActivePageId];
       const total = nextSession
-        ? computeTotalTraceSteps(
+        ? selectTraceForTier(
             nextSession.result.tracePaths,
             nextSession.result.traceLabels,
-          )
+            nextPageAdaptive.unlockedTier,
+            nextPageAdaptive.guidanceMode,
+          ).visibleStepCount
         : 0;
       return {
         activePageId: nextActivePageId,
         sessionsByPage: nextSessions,
         practiceByPage: nextPractice,
+        adaptiveByPage: nextAdaptiveByPage,
+        adaptiveState: nextPageAdaptive,
         isPlaying: false,
         currentStepIndex: total,
         playbackRevision: state.playbackRevision + 1,
@@ -835,15 +1022,20 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
         return state;
       }
       const nextPractice = state.practiceByPage[pageId] ?? DEFAULT_PAGE_PRACTICE_STATE;
+      const nextPageAdaptive =
+        state.adaptiveByPage[pageId] ?? createInitialAdaptiveState(state.guidanceMode);
       const nextSession = state.sessionsByPage[pageId];
       const total = nextSession
-        ? computeTotalTraceSteps(
+        ? selectTraceForTier(
             nextSession.result.tracePaths,
             nextSession.result.traceLabels,
-          )
+            nextPageAdaptive.unlockedTier,
+            nextPageAdaptive.guidanceMode,
+          ).visibleStepCount
         : 0;
       return {
         activePageId: pageId,
+        adaptiveState: nextPageAdaptive,
         isPlaying: false,
         currentStepIndex: total,
         playbackRevision: state.playbackRevision + 1,
@@ -867,6 +1059,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       traceOpacity: clamped,
       tracePlaybackSpeed: state.tracePlaybackSpeed,
       deviationThresholdPx: state.deviationThresholdPx,
+      guidanceMode: state.guidanceMode,
     });
     set({ traceOpacity: clamped });
   },
@@ -877,6 +1070,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       traceOpacity: state.traceOpacity,
       tracePlaybackSpeed: speed,
       deviationThresholdPx: state.deviationThresholdPx,
+      guidanceMode: state.guidanceMode,
     });
     set({ tracePlaybackSpeed: speed });
   },
@@ -888,6 +1082,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       traceOpacity: state.traceOpacity,
       tracePlaybackSpeed: state.tracePlaybackSpeed,
       deviationThresholdPx: clamped,
+      guidanceMode: state.guidanceMode,
     });
     set({ deviationThresholdPx: clamped });
   },
@@ -992,6 +1187,230 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
       };
     }),
 
+  escalateTierManual: () =>
+    set((state) => {
+      const pageId = state.activePageId;
+      const session = pageId ? state.sessionsByPage[pageId] : undefined;
+      if (!session) return state;
+
+      const prevSlice = selectTraceForTier(
+        session.result.tracePaths,
+        session.result.traceLabels,
+        state.adaptiveState.unlockedTier,
+        state.adaptiveState.guidanceMode,
+      );
+      const nextAdaptive = escalateAdaptiveTier(state.adaptiveState);
+      const nextSlice = selectTraceForTier(
+        session.result.tracePaths,
+        session.result.traceLabels,
+        nextAdaptive.unlockedTier,
+        nextAdaptive.guidanceMode,
+      );
+
+      const didUnlockMore = nextSlice.visiblePaths.length > prevSlice.visiblePaths.length;
+      return {
+        adaptiveState: nextAdaptive,
+        adaptiveByPage: {
+          ...state.adaptiveByPage,
+          [pageId]: nextAdaptive,
+        },
+        traceVisible: true,
+        ...(didUnlockMore
+          ? {
+              currentStepIndex: prevSlice.visiblePaths.length,
+              isPlaying: true,
+              playbackRevision: state.playbackRevision + 1,
+            }
+          : {}),
+      };
+    }),
+
+  evaluateAdaptivePracticeStroke: (latestStroke, canvasWidth, canvasHeight) =>
+    set((state) => {
+      const pageId = state.activePageId;
+      const session = pageId ? state.sessionsByPage[pageId] : undefined;
+      if (!session || state.adaptiveState.guidanceMode !== 'socratic') {
+        return state;
+      }
+
+      const prevSlice = selectTraceForTier(
+        session.result.tracePaths,
+        session.result.traceLabels,
+        state.adaptiveState.unlockedTier,
+        state.adaptiveState.guidanceMode,
+      );
+
+      const scaleX = canvasWidth > 0 ? session.snapshotWidth / canvasWidth : 1;
+      const scaleY = canvasHeight > 0 ? session.snapshotHeight / canvasHeight : 1;
+      const telemetryDigest = useTelemetryStore.getState().latestDigest;
+
+      const evalOutcome = evaluateAdaptiveStrokeStep(
+        state.adaptiveState,
+        latestStroke,
+        session.result.tracePaths,
+        telemetryDigest,
+        {
+          scaleX,
+          scaleY,
+          deviationThresholdPx: state.deviationThresholdPx,
+          coverageRadiusPx: state.deviationThresholdPx,
+          canvasWidth,
+          canvasHeight,
+        },
+      );
+
+      const nextAdaptive = evalOutcome.nextState;
+      const nextAdaptiveByPage = {
+        ...state.adaptiveByPage,
+        [pageId]: nextAdaptive,
+      };
+
+      if (evalOutcome.didEscalate) {
+        const nextSlice = selectTraceForTier(
+          session.result.tracePaths,
+          session.result.traceLabels,
+          nextAdaptive.unlockedTier,
+          nextAdaptive.guidanceMode,
+        );
+        const didUnlockMore = nextSlice.visiblePaths.length > prevSlice.visiblePaths.length;
+        return {
+          adaptiveState: nextAdaptive,
+          adaptiveByPage: nextAdaptiveByPage,
+          traceVisible: true,
+          ...(didUnlockMore
+            ? {
+                currentStepIndex: prevSlice.visiblePaths.length,
+                isPlaying: true,
+                playbackRevision: state.playbackRevision + 1,
+              }
+            : {}),
+        };
+      }
+
+      return {
+        adaptiveState: nextAdaptive,
+        adaptiveByPage: nextAdaptiveByPage,
+      };
+    }),
+
+  syncTelemetryFrictionAdaptive: (canvasWidth, canvasHeight) =>
+    set((state) => {
+      const pageId = state.activePageId;
+      const session = pageId ? state.sessionsByPage[pageId] : undefined;
+      if (!session || state.adaptiveState.guidanceMode !== 'socratic') {
+        return state;
+      }
+
+      const prevTier = state.adaptiveState.unlockedTier;
+      const prevSlice = selectTraceForTier(
+        session.result.tracePaths,
+        session.result.traceLabels,
+        prevTier,
+        state.adaptiveState.guidanceMode,
+      );
+      const scaleX = canvasWidth > 0 ? session.snapshotWidth / canvasWidth : 1;
+      const scaleY = canvasHeight > 0 ? session.snapshotHeight / canvasHeight : 1;
+      const telemetryDigest = useTelemetryStore.getState().latestDigest;
+
+      const nextAdaptive = evaluateAdaptiveFrictionChange(
+        state.adaptiveState,
+        telemetryDigest,
+        session.result.tracePaths,
+        { scaleX, scaleY, canvasWidth, canvasHeight },
+      );
+
+      if (nextAdaptive === state.adaptiveState) {
+        return state;
+      }
+
+      const nextAdaptiveByPage = {
+        ...state.adaptiveByPage,
+        [pageId]: nextAdaptive,
+      };
+      const didUnlock = nextAdaptive.unlockedTier > prevTier;
+
+      if (!didUnlock) {
+        return {
+          adaptiveState: nextAdaptive,
+          adaptiveByPage: nextAdaptiveByPage,
+        };
+      }
+
+      const nextSlice = selectTraceForTier(
+        session.result.tracePaths,
+        session.result.traceLabels,
+        nextAdaptive.unlockedTier,
+        nextAdaptive.guidanceMode,
+      );
+      return {
+        adaptiveState: nextAdaptive,
+        adaptiveByPage: nextAdaptiveByPage,
+        traceVisible: true,
+        ...(nextSlice.visiblePaths.length > prevSlice.visiblePaths.length
+          ? {
+              currentStepIndex: prevSlice.visiblePaths.length,
+              isPlaying: true,
+              playbackRevision: state.playbackRevision + 1,
+            }
+          : {}),
+      };
+    }),
+
+  toggleMicroDrill: (segmentId) =>
+    set((state) => {
+      const pageId = state.activePageId;
+      const session = pageId ? state.sessionsByPage[pageId] : undefined;
+      const deviatedSegments = state.evaluationResult?.deviatedSegments ?? [];
+      if (!session) return state;
+
+      const displaySlice = selectTraceForTier(
+        session.result.tracePaths,
+        session.result.traceLabels,
+        state.adaptiveState.unlockedTier,
+        state.adaptiveState.guidanceMode,
+      );
+      const refPoints = sampleSvgReferencePaths(
+        displaySlice.visiblePaths,
+        6,
+        createHeadlessSvgGeometry,
+      );
+      const nextAdaptive = toggleAdaptiveMicroDrill(
+        state.adaptiveState,
+        deviatedSegments,
+        refPoints,
+        segmentId,
+      );
+
+      return {
+        adaptiveState: nextAdaptive,
+        adaptiveByPage: {
+          ...state.adaptiveByPage,
+          [pageId]: nextAdaptive,
+        },
+        ...(nextAdaptive.microDrillActive ? { traceVisible: true } : {}),
+      };
+    }),
+
+  dismissAdaptiveFeedback: () =>
+    set((state) => {
+      if (!state.adaptiveState.activeFeedback) return state;
+      const nextAdaptive: AdaptiveControllerState = {
+        ...state.adaptiveState,
+        activeFeedback: null,
+      };
+      return {
+        adaptiveState: nextAdaptive,
+        ...(state.activePageId
+          ? {
+              adaptiveByPage: {
+                ...state.adaptiveByPage,
+                [state.activePageId]: nextAdaptive,
+              },
+            }
+          : {}),
+      };
+    }),
+
   play: (totalSteps) => {
     if (totalSteps <= 0) return;
     set((state) => {
@@ -1065,8 +1484,14 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
   resetPlaybackForPage: (pageId) =>
     set((state) => {
       const session = state.sessionsByPage[pageId];
+      const adaptive = state.adaptiveByPage[pageId] ?? state.adaptiveState;
       const total = session
-        ? computeTotalTraceSteps(session.result.tracePaths, session.result.traceLabels)
+        ? selectTraceForTier(
+            session.result.tracePaths,
+            session.result.traceLabels,
+            adaptive.unlockedTier,
+            adaptive.guidanceMode,
+          ).visibleStepCount
         : 0;
       return {
         isPlaying: false,

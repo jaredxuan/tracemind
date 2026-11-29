@@ -122,11 +122,16 @@ export const ANALYSIS_MODE_META: Record<
   },
 };
 
+export type SocraticTier = 1 | 2 | 3;
+export type GuidanceMode = 'standard' | 'socratic';
+
 export interface TracePathStep {
   readonly id: string;
   readonly d: string;
   readonly stepLabel: string;
   readonly color?: string;
+  readonly tier?: SocraticTier;
+  readonly hint?: string;
 }
 
 export interface TraceLabelItem {
@@ -137,6 +142,8 @@ export interface TraceLabelItem {
   readonly color: string;
   readonly fontSize: number;
   readonly stepIndex: number;
+  readonly tier?: SocraticTier;
+  readonly hint?: string;
 }
 
 export interface AiScanResult {

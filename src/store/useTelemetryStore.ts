@@ -3,6 +3,7 @@ import type { Stroke } from '../core/canvas/index.ts';
 import {
   CognitiveProcessTracker,
   compileTelemetryDigest,
+  type CognitiveProcessSnapshot,
   type CompiledTelemetryDigest,
 } from '../core/telemetry/index.ts';
 
@@ -29,10 +30,16 @@ export interface TelemetryStoreState {
   readonly promptDigest: string;
   readonly hasAnomaly: boolean;
   readonly recentFocusRange: string;
+  readonly latestDigest: CompiledTelemetryDigest;
 
   setShowFrictionHeatmap: (show: boolean) => void;
   toggleFrictionHeatmap: () => void;
   syncActivePage: (pageId: string) => void;
+  seedSnapshot: (
+    pageId: string,
+    snapshot: CognitiveProcessSnapshot,
+    now?: number,
+  ) => CompiledTelemetryDigest;
   recordStroke: (
     pageId: string,
     stroke: Stroke,
@@ -70,6 +77,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       promptDigest: compiled.promptDigest,
       hasAnomaly: compiled.hasAnomaly,
       recentFocusRange: compiled.recentFocusRange,
+      latestDigest: compiled,
     });
   };
 
@@ -80,6 +88,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     promptDigest: '',
     hasAnomaly: false,
     recentFocusRange: '',
+    latestDigest: EMPTY_DIGEST,
 
     setShowFrictionHeatmap: (showFrictionHeatmap) => set({ showFrictionHeatmap }),
 
@@ -94,7 +103,24 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         promptDigest: compiled.promptDigest,
         hasAnomaly: compiled.hasAnomaly,
         recentFocusRange: compiled.recentFocusRange,
+        latestDigest: compiled,
       });
+    },
+
+    seedSnapshot: (pageId, snapshot, now = Date.now()) => {
+      const key = pageId || '__default__';
+      const tracker = new CognitiveProcessTracker(snapshot);
+      pageTrackers.set(key, tracker);
+      const compiled = tracker.compileDigest({ now });
+      set({
+        activePageId: pageId,
+        cellHeatScores: compiled.cellHeatScores,
+        promptDigest: compiled.promptDigest,
+        hasAnomaly: compiled.hasAnomaly,
+        recentFocusRange: compiled.recentFocusRange,
+        latestDigest: compiled,
+      });
+      return compiled;
     },
 
     recordStroke: (pageId, stroke, width, height, timestamp) => {
@@ -128,6 +154,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
           promptDigest: '',
           hasAnomaly: false,
           recentFocusRange: '',
+          latestDigest: EMPTY_DIGEST,
         });
       }
     },

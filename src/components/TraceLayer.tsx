@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   ANALYSIS_MODE_META,
   clampTraceLabelCoordinates,
-  computeTotalTraceSteps,
 } from '../core/ai/index.ts';
 import { resolveStrokeDisplayColor } from '../core/canvas/index.ts';
+import { selectTraceForTier } from '../core/evaluation/index.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
 
@@ -38,25 +38,37 @@ export function TraceLayer() {
   const practiceModeEnabled = useAiTraceStore((s) => s.practiceModeEnabled);
   const highlightDeviations = useAiTraceStore((s) => s.highlightDeviations);
   const evaluationResult = useAiTraceStore((s) => s.evaluationResult);
+  const adaptiveState = useAiTraceStore((s) => s.adaptiveState);
   const advanceStep = useAiTraceStore((s) => s.advanceStep);
 
   const session = sessionsByPage[activePageId];
+  const displaySlice = useMemo(() => {
+    if (!session) {
+      return null;
+    }
+    return selectTraceForTier(
+      session.result.tracePaths,
+      session.result.traceLabels,
+      adaptiveState.unlockedTier,
+      adaptiveState.guidanceMode,
+    );
+  }, [session, adaptiveState.unlockedTier, adaptiveState.guidanceMode]);
+
   const tracePaths = useMemo(
-    () => session?.result.tracePaths ?? [],
-    [session],
+    () => displaySlice?.visiblePaths ?? [],
+    [displaySlice],
   );
   const traceLabels = useMemo(
-    () => session?.result.traceLabels ?? [],
-    [session],
+    () => displaySlice?.visibleLabels ?? [],
+    [displaySlice],
   );
-  const totalSteps = useMemo(
-    () => computeTotalTraceSteps(tracePaths, traceLabels),
-    [traceLabels, tracePaths],
-  );
+  const totalSteps = displaySlice?.visibleStepCount ?? 0;
 
   const pathRefs = useRef<Array<SVGPathElement | null>>([]);
   const pathLengthsRef = useRef<number[]>([]);
   const tipDotRef = useRef<SVGCircleElement | null>(null);
+  const microDrillPathRef = useRef<SVGPathElement | null>(null);
+  const microDrillTipRef = useRef<SVGCircleElement | null>(null);
   const pausedProgressRef = useRef<number>(0);
   const lastRevisionRef = useRef<number>(playbackRevision);
   const lastStepRef = useRef<number>(currentStepIndex);
@@ -215,8 +227,64 @@ export function TraceLayer() {
   const deviatedSegments = evaluationResult?.deviatedSegments ?? [];
   const showDeviations =
     practiceModeEnabled && highlightDeviations && deviatedSegments.length > 0;
+  const microDrillPathD = adaptiveState.microDrillPathD;
+  const showMicroDrill = Boolean(
+    practiceModeEnabled && adaptiveState.microDrillActive && microDrillPathD,
+  );
 
-  if (!session || totalSteps === 0 || (!traceVisible && !showDeviations)) {
+  // 0.5x slow looping rAF animation dedicated to the localized deviated slice (Micro-Drill)
+  useEffect(() => {
+    const drillEl = microDrillPathRef.current;
+    const tipEl = microDrillTipRef.current;
+    if (!showMicroDrill || !drillEl) {
+      if (tipEl) tipEl.style.opacity = '0';
+      return;
+    }
+
+    const totalLen = measureSvgPathLength(drillEl);
+    const sweepDurationMs = Math.max(1000, Math.min(3600, totalLen * 6.5));
+    const cyclePauseMs = 380;
+    const totalCycleMs = sweepDurationMs + cyclePauseMs;
+    let startTs: number | null = null;
+    let rafId: number | null = null;
+    let cancelled = false;
+
+    const frame = (ts: number) => {
+      if (cancelled) return;
+      if (startTs === null) {
+        startTs = ts;
+      }
+      const elapsed = (ts - startTs) % totalCycleMs;
+      const rawProgress = Math.min(1, elapsed / sweepDurationMs);
+      const eased = easeInOutCubic(rawProgress);
+
+      drillEl.style.strokeDasharray = `${totalLen}`;
+      drillEl.style.strokeDashoffset = `${totalLen * (1 - eased)}`;
+
+      if (tipEl) {
+        try {
+          const pt = drillEl.getPointAtLength(totalLen * eased);
+          tipEl.setAttribute('cx', String(pt.x));
+          tipEl.setAttribute('cy', String(pt.y));
+          tipEl.style.opacity = elapsed <= sweepDurationMs ? '1' : '0.4';
+        } catch {
+          tipEl.style.opacity = '0';
+        }
+      }
+
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [showMicroDrill, microDrillPathD]);
+
+  if (!session || totalSteps === 0 || (!traceVisible && !showDeviations && !showMicroDrill)) {
     return null;
   }
 
@@ -367,6 +435,39 @@ export function TraceLayer() {
                     />
                   </g>
                 ))}
+              </g>
+            )}
+
+            {showMicroDrill && microDrillPathD && (
+              <g data-testid="micro-drill-overlay">
+                <path
+                  d={microDrillPathD}
+                  fill="none"
+                  stroke="#0ea5e9"
+                  strokeOpacity={0.28}
+                  strokeWidth={11}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  ref={microDrillPathRef}
+                  data-testid="micro-drill-path"
+                  d={microDrillPathD}
+                  fill="none"
+                  stroke="#0284c7"
+                  strokeWidth={4}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ filter: 'drop-shadow(0 0 6px #38bdf8)' }}
+                />
+                <circle
+                  ref={microDrillTipRef}
+                  r={6.5}
+                  fill="#0ea5e9"
+                  stroke={haloStrokeColor}
+                  strokeWidth={2}
+                  style={{ opacity: 0 }}
+                />
               </g>
             )}
           </g>

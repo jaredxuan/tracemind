@@ -38,6 +38,7 @@ import {
   type WorkspaceRepository,
 } from '../core/storage/index.ts';
 import type { WorkspaceBackupPageEntry } from '../core/export/index.ts';
+import { buildSocraticDemoPreset } from '../core/demo/index.ts';
 import { useAiTraceStore } from './useAiTraceStore.ts';
 import { useTelemetryStore } from './useTelemetryStore.ts';
 
@@ -124,6 +125,7 @@ export interface CanvasStoreState {
   movePageToFolder: (pageId: string, folderId: string | null) => Promise<void>;
 
   createPage: (options?: CreatePageOptions) => Promise<void>;
+  launchInteractiveDemoPage: () => Promise<void>;
   duplicatePage: (pageId: string) => Promise<void>;
   switchPage: (pageId: string) => Promise<void>;
   renamePage: (pageId: string, title: string) => Promise<void>;
@@ -846,6 +848,76 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
       const prefs = buildPreferencesSnapshot(get());
       await enqueueWrite(async () => {
         await repository.savePage(newPage);
+        await repository.savePreferences(prefs);
+      });
+    },
+
+    launchInteractiveDemoPage: async () => {
+      const state = get();
+      const maxOrder = state.pages.reduce(
+        (max, page) => Math.max(max, page.order),
+        -1,
+      );
+      const demoCount = state.pages.filter((p) =>
+        p.title.startsWith('v1.1 演示'),
+      ).length;
+      const suffix = demoCount > 0 ? ` (${demoCount + 1})` : '';
+      const now = Date.now();
+      const pageId = createDefaultPage(
+        maxOrder + 1,
+        `v1.1 演示 · 几何辅助线${suffix}`,
+        'dots',
+        null,
+      ).id;
+
+      const scenario = buildSocraticDemoPreset(
+        pageId,
+        state.viewportSize.width,
+        state.viewportSize.height,
+        now,
+      );
+
+      const newPage: PageDocument = {
+        id: pageId,
+        title: `v1.1 演示 · 几何辅助线${suffix}`,
+        order: maxOrder + 1,
+        background: scenario.paperBackground,
+        folderId: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const prevPageId = state.activePageId;
+      useTelemetryStore.getState().resetPage(prevPageId);
+      set({
+        pages: [...state.pages, newPage],
+        activePageId: newPage.id,
+        viewport: createDefaultViewport(),
+        strokes: [...scenario.baselineStrokes],
+        canUndo: false,
+        canRedo: false,
+      });
+
+      useTelemetryStore.getState().seedSnapshot(newPage.id, scenario.telemetrySnapshot, now);
+      useTelemetryStore.getState().setShowFrictionHeatmap(true);
+      useAiTraceStore.getState().syncActivePage(newPage.id);
+      useAiTraceStore.getState().startInteractiveDemoSession({
+        pageId: newPage.id,
+        width: scenario.width,
+        height: scenario.height,
+        result: scenario.scanResult,
+        baselineStrokeIds: scenario.baselineStrokes.map((s) => s.id),
+        userPrompt: scenario.userPrompt,
+        anchorHintSummary: scenario.anchorHintSummary,
+      });
+
+      const prefs = buildPreferencesSnapshot(get());
+      await enqueueWrite(async () => {
+        await repository.savePage(newPage);
+        await repository.applyStrokeDelta({
+          upserts: [...scenario.baselineStrokes],
+          deleteIds: [],
+        });
         await repository.savePreferences(prefs);
       });
     },

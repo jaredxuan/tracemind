@@ -12,6 +12,7 @@ import {
   Pencil,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import type { PageDocument } from '../core/canvas/index.ts';
@@ -26,6 +27,7 @@ export function PageSwitcher() {
   const createFolder = useCanvasStore((s) => s.createFolder);
   const toggleFolderExpanded = useCanvasStore((s) => s.toggleFolderExpanded);
   const createPage = useCanvasStore((s) => s.createPage);
+  const launchInteractiveDemoPage = useCanvasStore((s) => s.launchInteractiveDemoPage);
   const switchPage = useCanvasStore((s) => s.switchPage);
   const renamePage = useCanvasStore((s) => s.renamePage);
   const deletePage = useCanvasStore((s) => s.deletePage);
@@ -254,6 +256,23 @@ export function PageSwitcher() {
         >
           <Plus className="w-3.5 h-3.5" />
           <span className="hidden md:inline">新建</span>
+        </button>
+
+        {/* Keyless v1.1 Interactive Socratic Demo Entry */}
+        <button
+          type="button"
+          data-testid="launch-v11-demo-button"
+          title="无需 API Key：新建独立演示页，一键体验 4D 摩擦热力图、3 层苏格拉底引导与实时自适应反馈"
+          aria-label="体验 v1.1 演示"
+          onClick={() => {
+            setIsOpen(false);
+            void launchInteractiveDemoPage();
+          }}
+          className="h-7 px-2.5 rounded-xl flex items-center gap-1 text-[11px] font-medium whitespace-nowrap bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/70 transition-colors shrink-0"
+        >
+          <Sparkles className="w-3 h-3 text-indigo-500 dark:text-indigo-400 shrink-0" />
+          <span className="hidden sm:inline">体验 v1.1 演示</span>
+          <span className="sm:hidden">v1.1 演示</span>
         </button>
 
         <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-700" />

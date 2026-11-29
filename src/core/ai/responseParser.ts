@@ -6,12 +6,51 @@ import {
   type AiProviderId,
   type AiScanResult,
   type AnalysisMode,
+  type SocraticTier,
   type TraceLabelItem,
   type TracePathStep,
 } from './types.ts';
 
 const SVG_PATH_DATA_PATTERN = /^[Mm]\s*[0-9MmZzLlHhVvCcSsQqTtAa.,\s+-]+$/;
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{3,8}$/;
+
+function parseTierField(raw: unknown): SocraticTier | undefined {
+  const num =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim().length > 0
+        ? Number(raw.trim())
+        : NaN;
+  if (num === 1 || num === 2 || num === 3) {
+    return num;
+  }
+  return undefined;
+}
+
+function parseHintField(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function computeBalancedTier(index: number, total: number): SocraticTier {
+  if (total <= 1) {
+    return 1;
+  }
+  if (total === 2) {
+    return index === 0 ? 1 : 3;
+  }
+  const bucket = Math.floor((Math.max(0, index) * 3) / total) + 1;
+  if (bucket <= 1) {
+    return 1;
+  }
+  if (bucket === 2) {
+    return 2;
+  }
+  return 3;
+}
 
 function createProviderError(
   code: AiErrorCode,
@@ -116,6 +155,8 @@ export function parseStructuredScanJson(
         : `步骤 ${index + 1}`;
     const rawColor = typeof entry.color === 'string' ? entry.color.trim() : '';
     const color = HEX_COLOR_PATTERN.test(rawColor) ? rawColor : undefined;
+    const tier = parseTierField(entry.tier);
+    const hint = parseHintField(entry.hint);
 
     if (isValidSvgPathData(d)) {
       sanitizedPaths.push({
@@ -123,9 +164,18 @@ export function parseStructuredScanJson(
         d,
         stepLabel,
         ...(color ? { color } : {}),
+        ...(tier !== undefined ? { tier } : {}),
+        ...(hint ? { hint } : {}),
       });
     }
   });
+
+  // Backward-compatible 3-tier fallback when small/legacy models omit explicit tier fields
+  const tieredPaths: ReadonlyArray<TracePathStep & { readonly tier: SocraticTier }> =
+    sanitizedPaths.map((step, index) => ({
+      ...step,
+      tier: step.tier ?? computeBalancedTier(index, sanitizedPaths.length),
+    }));
 
   const sanitizedLabels: TraceLabelItem[] = [];
   rawLabels.forEach((item, index) => {
@@ -150,8 +200,10 @@ export function parseStructuredScanJson(
     const rawStep =
       typeof entry.stepIndex === 'number' && Number.isFinite(entry.stepIndex)
         ? Math.floor(entry.stepIndex)
-        : Math.max(0, sanitizedPaths.length - 1);
+        : Math.max(0, tieredPaths.length - 1);
     const stepIndex = Math.max(0, Math.min(20, rawStep));
+    const tier = parseTierField(entry.tier);
+    const hint = parseHintField(entry.hint);
 
     sanitizedLabels.push({
       id: `trace-label-${index + 1}`,
@@ -161,11 +213,13 @@ export function parseStructuredScanJson(
       color,
       fontSize,
       stepIndex,
+      ...(tier !== undefined ? { tier } : {}),
+      ...(hint ? { hint } : {}),
     });
   });
 
-  // Compact sparse stepIndex gaps beyond tracePaths.length so playback does not stall on dead steps
-  const basePostPathStep = sanitizedPaths.length;
+  // Compact sparse stepIndex gaps beyond tieredPaths.length so playback does not stall on dead steps
+  const basePostPathStep = tieredPaths.length;
   const sparseTailSteps = Array.from(
     new Set(
       sanitizedLabels
@@ -174,7 +228,7 @@ export function parseStructuredScanJson(
     ),
   ).sort((a, b) => a - b);
 
-  const normalizedLabels: TraceLabelItem[] =
+  const compactedLabels: TraceLabelItem[] =
     sparseTailSteps.length > 0
       ? sanitizedLabels.map((lbl) => {
           if (lbl.stepIndex < basePostPathStep) {
@@ -188,7 +242,26 @@ export function parseStructuredScanJson(
         })
       : sanitizedLabels;
 
-  if (sanitizedPaths.length === 0 && normalizedLabels.length === 0) {
+  const tailLabels = compactedLabels.filter((lbl) => lbl.stepIndex >= basePostPathStep);
+  const normalizedLabels: TraceLabelItem[] = compactedLabels.map((lbl) => {
+    if (lbl.tier !== undefined) {
+      return lbl;
+    }
+    const matchedPath = tieredPaths[lbl.stepIndex];
+    if (matchedPath) {
+      return {
+        ...lbl,
+        tier: matchedPath.tier,
+      };
+    }
+    const tailIdx = tailLabels.indexOf(lbl);
+    return {
+      ...lbl,
+      tier: computeBalancedTier(Math.max(0, tailIdx), Math.max(1, tailLabels.length)),
+    };
+  });
+
+  if (tieredPaths.length === 0 && normalizedLabels.length === 0) {
     throw createProviderError(
       'INVALID_RESPONSE',
       'AI 未生成有效的标注路径（tracePaths）或文字标注（traceLabels）',
@@ -202,7 +275,7 @@ export function parseStructuredScanJson(
     mode,
     model,
     diagnosis,
-    tracePaths: sanitizedPaths,
+    tracePaths: tieredPaths,
     traceLabels: normalizedLabels,
   };
 }

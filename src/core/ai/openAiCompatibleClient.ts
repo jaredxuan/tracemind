@@ -19,12 +19,14 @@ import {
   type AiProviderId,
   type AiScanResult,
   type AnalysisMode,
+  type GuidanceMode,
 } from './types.ts';
 
 export function buildDeepSeekPrompts(
   summary: CanvasGeometrySummary,
   mode: AnalysisMode,
   telemetryDigest?: string,
+  guidanceMode?: GuidanceMode,
 ): { readonly systemPrompt: string; readonly userPrompt: string } {
   const trimmedTelemetry = telemetryDigest?.trim() ?? '';
   const systemPrompt = [
@@ -35,6 +37,7 @@ export function buildDeepSeekPrompts(
       userPrompt: summary.userPrompt,
       telemetryDigest: trimmedTelemetry || undefined,
       isVisionInput: false,
+      guidanceMode,
     }),
     'Output strictly valid JSON only, with no markdown code fences or commentary outside the JSON object.',
   ].join('\n\n');
@@ -55,6 +58,7 @@ export function buildOpenAiCompatibleRequestBody(options: {
   readonly supportsVision?: boolean;
   readonly userPrompt?: string;
   readonly telemetryDigest?: string;
+  readonly guidanceMode?: GuidanceMode;
   readonly mode: AnalysisMode;
   readonly model: string;
   readonly endpoint?: string;
@@ -69,6 +73,7 @@ export function buildOpenAiCompatibleRequestBody(options: {
       userPrompt: options.userPrompt,
       telemetryDigest: options.telemetryDigest,
       isVisionInput: true,
+      guidanceMode: options.guidanceMode,
     });
 
     return {
@@ -112,6 +117,7 @@ export function buildOpenAiCompatibleRequestBody(options: {
     options.summary,
     options.mode,
     options.telemetryDigest,
+    options.guidanceMode,
   );
   const endpointLower = (options.endpoint ?? '').toLowerCase();
   const includeJsonObjectFormat =
@@ -168,6 +174,7 @@ export interface AnalyzeCanvasWithOpenAiOptions {
   readonly supportsVision?: boolean;
   readonly userPrompt?: string;
   readonly telemetryDigest?: string;
+  readonly guidanceMode?: GuidanceMode;
   readonly mode: AnalysisMode;
   readonly apiKey?: string;
   readonly endpoint?: string;
@@ -224,6 +231,7 @@ export async function analyzeCanvasWithOpenAiCompatible(
     ...(options.telemetryDigest !== undefined
       ? { telemetryDigest: options.telemetryDigest }
       : {}),
+    ...(options.guidanceMode !== undefined ? { guidanceMode: options.guidanceMode } : {}),
     mode: options.mode,
     model,
     endpoint,

@@ -13,3 +13,25 @@ export {
   type TraceEvaluationOptions,
   type TraceScoreResult,
 } from './traceScorer.ts';
+
+export {
+  computeStrokeDirectionAlignment,
+  createHeadlessSvgGeometry,
+  createInitialAdaptiveState,
+  escalateAdaptiveTier,
+  evaluateAdaptiveFrictionChange,
+  evaluateAdaptiveStrokeStep,
+  extractReferenceSliceForDeviation,
+  mapTracePathsToGridCells,
+  selectTraceForTier,
+  setAdaptiveGuidanceMode,
+  toggleAdaptiveMicroDrill,
+  type AdaptiveControllerState,
+  type AdaptiveEvaluationOptions,
+  type AdaptiveFeedback,
+  type AdaptiveFeedbackTone,
+  type AdaptiveStepEvaluationResult,
+  type AdaptiveTriggerReason,
+  type TierEscalationRecord,
+  type TraceScanDisplaySlice,
+} from './adaptiveController.ts';

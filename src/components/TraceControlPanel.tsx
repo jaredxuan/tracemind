@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   CheckCheck,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Eye,
   EyeOff,
   KeyRound,
   Pause,
   Play,
+  Repeat,
   RotateCcw,
   SkipBack,
   SkipForward,
@@ -17,12 +19,18 @@ import {
 } from 'lucide-react';
 import {
   ANALYSIS_MODE_META,
-  computeTotalTraceSteps,
   convertTraceToCanvasStrokes,
   resolveProviderDescriptor,
 } from '../core/ai/index.ts';
+import { selectTraceForTier } from '../core/evaluation/index.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
+
+const TIER_STAGE_LABEL = {
+  1: 'Tier 1/3 · 破题锚点',
+  2: 'Tier 2/3 · 方向骨架',
+  3: 'Tier 3/3 · 完整精解',
+} as const;
 
 export function TraceControlPanel() {
   const activePageId = useCanvasStore((s) => s.activePageId);
@@ -36,6 +44,10 @@ export function TraceControlPanel() {
   const isPlaying = useAiTraceStore((s) => s.isPlaying);
   const currentStepIndex = useAiTraceStore((s) => s.currentStepIndex);
   const isDiagnosisExpanded = useAiTraceStore((s) => s.isDiagnosisExpanded);
+  const guidanceMode = useAiTraceStore((s) => s.guidanceMode);
+  const adaptiveState = useAiTraceStore((s) => s.adaptiveState);
+  const practiceModeEnabled = useAiTraceStore((s) => s.practiceModeEnabled);
+  const evaluationResult = useAiTraceStore((s) => s.evaluationResult);
 
   const dismissError = useAiTraceStore((s) => s.dismissError);
   const openSettings = useAiTraceStore((s) => s.openSettings);
@@ -43,6 +55,9 @@ export function TraceControlPanel() {
   const toggleTraceVisible = useAiTraceStore((s) => s.toggleTraceVisible);
   const setTraceOpacity = useAiTraceStore((s) => s.setTraceOpacity);
   const setDiagnosisExpanded = useAiTraceStore((s) => s.setDiagnosisExpanded);
+  const setGuidanceMode = useAiTraceStore((s) => s.setGuidanceMode);
+  const escalateTierManual = useAiTraceStore((s) => s.escalateTierManual);
+  const toggleMicroDrill = useAiTraceStore((s) => s.toggleMicroDrill);
   const togglePlay = useAiTraceStore((s) => s.togglePlay);
   const replay = useAiTraceStore((s) => s.replay);
   const jumpToStep = useAiTraceStore((s) => s.jumpToStep);
@@ -51,10 +66,20 @@ export function TraceControlPanel() {
 
   const session = sessionsByPage[activePageId];
 
+  const displaySlice = useMemo(() => {
+    if (!session) return null;
+    return selectTraceForTier(
+      session.result.tracePaths,
+      session.result.traceLabels,
+      adaptiveState.unlockedTier,
+      adaptiveState.guidanceMode,
+    );
+  }, [session, adaptiveState.unlockedTier, adaptiveState.guidanceMode]);
+
   const stepEntries = useMemo(() => {
-    if (!session) return [];
-    const { tracePaths, traceLabels } = session.result;
-    const total = computeTotalTraceSteps(tracePaths, traceLabels);
+    if (!displaySlice) return [];
+    const { visiblePaths: tracePaths, visibleLabels: traceLabels, visibleStepCount: total } =
+      displaySlice;
     const items: Array<{ readonly index: number; readonly label: string }> = [];
 
     for (let i = 0; i < total; i += 1) {
@@ -76,9 +101,10 @@ export function TraceControlPanel() {
       }
     }
     return items;
-  }, [session]);
+  }, [displaySlice]);
 
   const totalSteps = stepEntries.length;
+  const deviatedSegments = evaluationResult?.deviatedSegments ?? [];
 
   const handleCommitToCanvas = () => {
     if (!session) return;
@@ -223,6 +249,77 @@ export function TraceControlPanel() {
             )}
           </div>
 
+          {/* 3-Tier Socratic Scaffolding & Mode Switch */}
+          <div className="px-3.5 py-2.5 border-b border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/35 shrink-0 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                {adaptiveState.guidanceMode === 'socratic'
+                  ? TIER_STAGE_LABEL[adaptiveState.unlockedTier]
+                  : '标准模式 · 全部展开'}
+              </span>
+
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-200/75 dark:bg-zinc-800 shrink-0">
+                <button
+                  type="button"
+                  data-testid="panel-mode-standard"
+                  onClick={() => setGuidanceMode('standard')}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors ${
+                    guidanceMode === 'standard'
+                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  标准
+                </button>
+                <button
+                  type="button"
+                  data-testid="panel-mode-socratic"
+                  onClick={() => setGuidanceMode('socratic')}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors ${
+                    guidanceMode === 'socratic'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  苏格拉底
+                </button>
+              </div>
+            </div>
+
+            {adaptiveState.guidanceMode === 'socratic' && displaySlice && (
+              <div
+                data-testid="socratic-scaffolding-card"
+                className="rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-2 space-y-1.5 dark:border-indigo-900/50 dark:bg-indigo-950/30"
+              >
+                {displaySlice.currentTierHint && (
+                  <p className="text-[11px] leading-relaxed text-indigo-900 dark:text-indigo-200">
+                    “{displaySlice.currentTierHint}”
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-indigo-600/90 dark:text-indigo-400">
+                    {displaySlice.hiddenPathCount > 0
+                      ? `尚有 ${displaySlice.hiddenPathCount} 条高阶线索暂未剧透`
+                      : '全部 3 层线索已解锁'}
+                  </span>
+
+                  {displaySlice.hasMoreTiers && (
+                    <button
+                      type="button"
+                      data-testid="socratic-next-tier-button"
+                      onClick={escalateTierManual}
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-medium hover:bg-indigo-500 transition-colors shrink-0"
+                    >
+                      <span>下一层提示</span>
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Playback Controls & Opacity Slider */}
           <div className="px-3.5 py-2.5 space-y-2.5 border-b border-zinc-200/80 dark:border-zinc-800 shrink-0">
             <div className="flex items-center justify-between gap-2">
@@ -305,6 +402,27 @@ export function TraceControlPanel() {
                 {traceOpacity}%
               </span>
             </div>
+
+            {practiceModeEnabled && deviatedSegments.length > 0 && (
+              <button
+                type="button"
+                data-testid="micro-drill-control-button"
+                aria-pressed={adaptiveState.microDrillActive}
+                onClick={() => toggleMicroDrill()}
+                className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl text-[11px] font-medium transition-colors ${
+                  adaptiveState.microDrillActive
+                    ? 'bg-sky-600 text-white shadow-xs hover:bg-sky-500'
+                    : 'bg-sky-50 text-sky-700 border border-sky-200/80 hover:bg-sky-100 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60 dark:hover:bg-sky-900/50'
+                }`}
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>
+                  {adaptiveState.microDrillActive
+                    ? '正在 0.5x 慢放偏离段 · 点击停止'
+                    : '偏离段慢放微练 (0.5x)'}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Interactive Step Bar (步骤条) */}

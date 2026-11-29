@@ -13,9 +13,11 @@ export function AiPromptBar() {
   const activeProviderLabel = useAiTraceStore((s) => s.activeProviderLabel);
   const supportsVision = useAiTraceStore((s) => s.supportsVision);
   const analysisMode = useAiTraceStore((s) => s.analysisMode);
+  const guidanceMode = useAiTraceStore((s) => s.guidanceMode);
   const userPrompt = useAiTraceStore((s) => s.userPrompt);
   const scanStatus = useAiTraceStore((s) => s.scanStatus);
 
+  const setGuidanceMode = useAiTraceStore((s) => s.setGuidanceMode);
   const setUserPrompt = useAiTraceStore((s) => s.setUserPrompt);
   const runScan = useAiTraceStore((s) => s.runScan);
   const cancelScan = useAiTraceStore((s) => s.cancelScan);
@@ -46,8 +48,44 @@ export function AiPromptBar() {
         e.preventDefault();
         triggerScan();
       }}
-      className="pointer-events-auto w-full max-w-[580px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl border border-zinc-200/90 bg-white/90 text-zinc-800 shadow-lg shadow-zinc-900/8 backdrop-blur-xl transition-colors duration-200 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-100 dark:shadow-black/40"
+      className="pointer-events-auto w-full max-w-[680px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl border border-zinc-200/90 bg-white/90 text-zinc-800 shadow-lg shadow-zinc-900/8 backdrop-blur-xl transition-colors duration-200 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-100 dark:shadow-black/40"
     >
+      {/* Guidance Mode Switch: Standard (Full Steps) vs Socratic (3-Tier Anti-Spoiler) */}
+      <div
+        role="group"
+        aria-label="教学引导模式"
+        className="inline-flex items-center p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-800/90 shrink-0"
+      >
+        <button
+          type="button"
+          data-testid="guidance-mode-standard"
+          aria-pressed={guidanceMode === 'standard'}
+          title="标准模式：直接完整呈现 AI 推导步骤与标注"
+          onClick={() => setGuidanceMode('standard')}
+          className={`h-6 px-2 rounded-lg text-[10px] font-medium transition-colors ${
+            guidanceMode === 'standard'
+              ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+              : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+          }`}
+        >
+          标准
+        </button>
+        <button
+          type="button"
+          data-testid="guidance-mode-socratic"
+          aria-pressed={guidanceMode === 'socratic'}
+          title="苏格拉底模式：仅先展示 Tier 1 破题锚点与启发问句，随你的书写动态解锁下一层"
+          onClick={() => setGuidanceMode('socratic')}
+          className={`h-6 px-2 rounded-lg text-[10px] font-medium transition-colors ${
+            guidanceMode === 'socratic'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+          }`}
+        >
+          苏格拉底
+        </button>
+      </div>
+
       <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0 ml-0.5" />
 
       <input

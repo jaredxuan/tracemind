@@ -546,6 +546,16 @@ export class CognitiveProcessTracker {
   private recentFocusHistory: RecentFocusEntry[] = [];
   private lastStrokeEndedAt: number | null = null;
 
+  constructor(snapshot?: CognitiveProcessSnapshot) {
+    if (snapshot) {
+      this.frictionEvents = [...snapshot.frictionEvents];
+      this.pauseEvents = [...snapshot.pauseEvents];
+      this.kinematicAnomalies = [...snapshot.kinematicAnomalies];
+      this.recentFocusHistory = [...snapshot.recentFocusHistory];
+      this.lastStrokeEndedAt = snapshot.lastStrokeEndedAt;
+    }
+  }
+
   reset(): void {
     this.frictionEvents = [];
     this.pauseEvents = [];
