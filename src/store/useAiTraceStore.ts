@@ -22,7 +22,7 @@ import {
   type GuidanceMode,
   type ProviderConfigSnapshot,
 } from '../core/ai/index.ts';
-import type { Stroke, ThemeMode } from '../core/canvas/index.ts';
+import type { BoundingBox, Stroke, ThemeMode } from '../core/canvas/index.ts';
 import {
   createHeadlessSvgGeometry,
   createInitialAdaptiveState,
@@ -67,6 +67,12 @@ export interface RunScanParams {
   readonly theme: ThemeMode;
   readonly includeTelemetryDigest?: boolean;
   readonly telemetryDigest?: string;
+  readonly userPromptOverride?: string;
+  readonly guidanceModeOverride?: GuidanceMode;
+  readonly focusHighlight?: {
+    readonly bounds: BoundingBox;
+    readonly gridRangeLabel: string;
+  };
 }
 
 export interface SaveProviderSettingsParams {
@@ -550,6 +556,9 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
     theme,
     includeTelemetryDigest,
     telemetryDigest,
+    userPromptOverride,
+    guidanceModeOverride,
+    focusHighlight,
   }) => {
     const provider = get().activeProvider;
     const cfg = loadProviderConfig(provider);
@@ -588,8 +597,9 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
     activeScanController = controller;
 
     const mode = get().analysisMode;
-    const guidanceMode = get().guidanceMode;
-    const userPrompt = get().userPrompt;
+    const guidanceMode = guidanceModeOverride ?? get().guidanceMode;
+    const userPrompt =
+      userPromptOverride !== undefined ? userPromptOverride : get().userPrompt;
     const resolvedTelemetryDigest =
       telemetryDigest !== undefined
         ? telemetryDigest.trim()
@@ -597,10 +607,26 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           ? useTelemetryStore.getState().compileForPage(pageId).promptDigest
           : '';
 
-    set({
+    set((state) => ({
       scanStatus: 'scanning',
       scanError: null,
-    });
+      ...(guidanceModeOverride
+        ? {
+            guidanceMode: guidanceModeOverride,
+          }
+        : {}),
+      ...(guidanceModeOverride
+        ? (() => {
+            saveTraceUiPrefs({
+              traceOpacity: state.traceOpacity,
+              tracePlaybackSpeed: state.tracePlaybackSpeed,
+              deviationThresholdPx: state.deviationThresholdPx,
+              guidanceMode: guidanceModeOverride,
+            });
+            return {};
+          })()
+        : {}),
+    }));
 
     try {
       let result: AiScanResult;
@@ -611,6 +637,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           height,
           strokes,
           theme,
+          ...(focusHighlight ? { focusHighlight } : {}),
         });
         result = await analyzeCanvasWithGemini({
           providerId: cfg.provider,
@@ -631,6 +658,7 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
           height,
           strokes,
           theme,
+          ...(focusHighlight ? { focusHighlight } : {}),
         });
         result = await analyzeCanvasWithOpenAiCompatible({
           providerId: cfg.provider,
@@ -682,7 +710,11 @@ export const useAiTraceStore = create<AiTraceStoreState>((set, get) => ({
         createdAt: Date.now(),
       };
 
-      set((state) => buildSessionCommitState(state, session));
+      set((state) =>
+        buildSessionCommitState(state, session, false, {
+          ...(guidanceModeOverride ? { guidanceModeOverride } : {}),
+        }),
+      );
     } catch (error: unknown) {
       if (activeScanController !== controller) {
         return;

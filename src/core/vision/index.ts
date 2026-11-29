@@ -22,3 +22,18 @@ export {
   type SpatialVertexJunction,
   type StrokeGeometryDescriptor,
 } from './strokeSummary.ts';
+export {
+  DEFAULT_MIN_LASSO_PATH_LENGTH_PX,
+  DEFAULT_MIN_LASSO_POINTS,
+  DEFAULT_MIN_LASSO_SPAN_PX,
+  analyzeInkFocusLasso,
+  buildInkFocusPrompt,
+  computeFocusPopoverPosition,
+  computeLassoBoundingBox,
+  computeLassoPathLength,
+  extractLocalTelemetryDigest,
+  mapBoundsToGridCells,
+  type InkFocusLassoOptions,
+  type InkFocusPopoverPosition,
+  type InkFocusSelection,
+} from './inkFocus.ts';

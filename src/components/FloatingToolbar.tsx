@@ -9,6 +9,7 @@ import {
   PenTool,
   Redo2,
   Rows3,
+  ScanSearch,
   Sun,
   Trash2,
   Undo2,
@@ -56,8 +57,10 @@ export function FloatingToolbar() {
   const canUndo = useCanvasStore((s) => s.canUndo);
   const canRedo = useCanvasStore((s) => s.canRedo);
   const confirmBeforeClear = useCanvasStore((s) => s.confirmBeforeClear);
+  const isFocusMode = useCanvasStore((s) => s.isFocusMode);
 
   const setTool = useCanvasStore((s) => s.setTool);
+  const toggleFocusMode = useCanvasStore((s) => s.toggleFocusMode);
   const setActiveColor = useCanvasStore((s) => s.setActiveColor);
   const setToolSize = useCanvasStore((s) => s.setToolSize);
   const setPaperBackground = useCanvasStore((s) => s.setPaperBackground);
@@ -211,10 +214,10 @@ export function FloatingToolbar() {
 
       {/* Main Pill Bar */}
       <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl border border-zinc-200/90 bg-white/90 text-zinc-800 shadow-lg shadow-zinc-900/10 backdrop-blur-xl transition-colors duration-200 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-100 dark:shadow-black/40 overflow-x-auto">
-        {/* Drawing Tools */}
+        {/* Drawing Tools + Ink Focus Lasso */}
         <div className="flex items-center gap-1" role="group" aria-label="绘图工具">
           <ToolButton
-            active={activeTool === 'pen'}
+            active={activeTool === 'pen' && !isFocusMode}
             label="钢笔 (P)"
             testId="tool-pen"
             onClick={() => setTool('pen')}
@@ -222,7 +225,7 @@ export function FloatingToolbar() {
             <PenTool className="w-4 h-4" />
           </ToolButton>
           <ToolButton
-            active={activeTool === 'highlighter'}
+            active={activeTool === 'highlighter' && !isFocusMode}
             label="荧光笔 (H)"
             testId="tool-highlighter"
             onClick={() => setTool('highlighter')}
@@ -230,19 +233,41 @@ export function FloatingToolbar() {
             <Highlighter className="w-4 h-4" />
           </ToolButton>
           <ToolButton
-            active={activeTool === 'eraser'}
+            active={activeTool === 'eraser' && !isFocusMode}
             label="橡皮擦 (E)"
             testId="tool-eraser"
             onClick={() => setTool('eraser')}
           >
             <Eraser className="w-4 h-4" />
           </ToolButton>
+          <ToolButton
+            active={isFocusMode}
+            label="聚焦圈选 (快捷键 Q 切换或按住松开恢复)"
+            testId="tool-focus"
+            onClick={() => {
+              setOpenPopover(null);
+              toggleFocusMode();
+            }}
+          >
+            <ScanSearch className={`w-4 h-4 ${isFocusMode ? 'text-cyan-400' : 'text-cyan-600 dark:text-cyan-400'}`} />
+          </ToolButton>
         </div>
 
         <Divider />
 
-        {/* Color Swatches (shown for Pen & Highlighter) */}
-        {activeTool !== 'eraser' && (
+        {/* Color Swatches (shown for Pen & Highlighter) or Focus Prompt Banner */}
+        {isFocusMode ? (
+          <>
+            <div
+              data-testid="focus-toolbar-badge"
+              className="flex items-center gap-1.5 px-2 h-8 rounded-xl bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 text-[11px] font-medium whitespace-nowrap"
+            >
+              <span>圈选局部提问 · 免打字</span>
+              <span className="text-[10px] px-1 py-0.5 rounded bg-cyan-500/15 font-mono">Q</span>
+            </div>
+            <Divider />
+          </>
+        ) : activeTool !== 'eraser' ? (
           <>
             <div className="flex items-center gap-1.5 px-1" role="group" aria-label="颜色选择">
               {palette.map((color) => {
@@ -282,38 +307,42 @@ export function FloatingToolbar() {
             </div>
             <Divider />
           </>
-        )}
+        ) : null}
 
         {/* Stroke Width Trigger */}
-        <button
-          type="button"
-          data-testid="size-trigger"
-          title={sizeSpec.label}
-          aria-label={sizeSpec.label}
-          onClick={() => setOpenPopover((prev) => (prev === 'size' ? null : 'size'))}
-          className={`flex items-center gap-1.5 h-8 px-2.5 rounded-xl text-xs font-medium transition-colors ${
-            openPopover === 'size'
-              ? 'bg-zinc-200/80 text-zinc-900 dark:bg-zinc-700 dark:text-white'
-              : 'hover:bg-zinc-100 text-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
-          }`}
-        >
-          <span
-            className="rounded-full shrink-0 border border-black/10 dark:border-white/15"
-            style={{
-              width: Math.max(5, Math.min(16, activeSize * 0.55)),
-              height: Math.max(5, Math.min(16, activeSize * 0.55)),
-              backgroundColor:
-                activeTool === 'eraser'
-                  ? theme === 'dark'
-                    ? '#a1a1aa'
-                    : '#71717a'
-                  : activeColor,
-            }}
-          />
-          <span className="tabular-nums">{activeSize}</span>
-        </button>
+        {!isFocusMode && (
+          <>
+            <button
+              type="button"
+              data-testid="size-trigger"
+              title={sizeSpec.label}
+              aria-label={sizeSpec.label}
+              onClick={() => setOpenPopover((prev) => (prev === 'size' ? null : 'size'))}
+              className={`flex items-center gap-1.5 h-8 px-2.5 rounded-xl text-xs font-medium transition-colors ${
+                openPopover === 'size'
+                  ? 'bg-zinc-200/80 text-zinc-900 dark:bg-zinc-700 dark:text-white'
+                  : 'hover:bg-zinc-100 text-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <span
+                className="rounded-full shrink-0 border border-black/10 dark:border-white/15"
+                style={{
+                  width: Math.max(5, Math.min(16, activeSize * 0.55)),
+                  height: Math.max(5, Math.min(16, activeSize * 0.55)),
+                  backgroundColor:
+                    activeTool === 'eraser'
+                      ? theme === 'dark'
+                        ? '#a1a1aa'
+                        : '#71717a'
+                      : activeColor,
+                }}
+              />
+              <span className="tabular-nums">{activeSize}</span>
+            </button>
 
-        <Divider />
+            <Divider />
+          </>
+        )}
 
         {/* Undo / Redo / Clear */}
         <div className="flex items-center gap-0.5">

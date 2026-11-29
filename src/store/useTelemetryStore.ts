@@ -40,6 +40,7 @@ export interface TelemetryStoreState {
     snapshot: CognitiveProcessSnapshot,
     now?: number,
   ) => CompiledTelemetryDigest;
+  getSnapshotForPage: (pageId: string) => CognitiveProcessSnapshot;
   recordStroke: (
     pageId: string,
     stroke: Stroke,
@@ -164,6 +165,10 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       const compiled = tracker.compileDigest({ now });
       publishDigest(pageId, compiled);
       return compiled;
+    },
+
+    getSnapshotForPage: (pageId) => {
+      return getOrCreateTracker(pageId).getSnapshot();
     },
   };
 });

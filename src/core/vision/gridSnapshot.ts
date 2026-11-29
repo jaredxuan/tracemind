@@ -1,5 +1,5 @@
 import { drawStrokeToContext } from '../canvas/strokeRenderer.ts';
-import type { Stroke, ThemeMode } from '../canvas/types.ts';
+import type { BoundingBox, Stroke, ThemeMode } from '../canvas/types.ts';
 
 export const GRID_COLS = 10;
 export const GRID_ROWS = 10;
@@ -36,6 +36,10 @@ export interface CaptureGridSnapshotOptions {
   readonly height: number;
   readonly strokes: readonly Stroke[];
   readonly theme: ThemeMode;
+  readonly focusHighlight?: {
+    readonly bounds: BoundingBox;
+    readonly gridRangeLabel: string;
+  };
 }
 
 export interface GridSnapshotResult {
@@ -210,6 +214,36 @@ export function captureGridSnapshot(options: CaptureGridSnapshotOptions): GridSn
 
   for (const stroke of options.strokes) {
     drawStrokeToContext(ctx, stroke, options.theme);
+  }
+
+  // Spotlight the user's temporary Ink-as-Prompt lasso box cleanly on the offscreen VLM image
+  if (options.focusHighlight) {
+    const { bounds, gridRangeLabel } = options.focusHighlight;
+    const fx = Math.max(2, bounds.minX);
+    const fy = Math.max(2, bounds.minY);
+    const fw = Math.max(12, Math.min(metrics.width - fx - 2, bounds.maxX - fx));
+    const fh = Math.max(12, Math.min(metrics.height - fy - 2, bounds.maxY - fy));
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(6, 182, 212, 0.08)';
+    ctx.fillRect(fx, fy, fw, fh);
+    ctx.strokeStyle = '#06b6d4';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([8, 5]);
+    ctx.strokeRect(fx, fy, fw, fh);
+
+    const tagText = `FOCUS ${gridRangeLabel}`;
+    ctx.setLineDash([]);
+    ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    const tagW = ctx.measureText(tagText).width + 12;
+    const tagY = fy >= 22 ? fy - 20 : fy + 4;
+    ctx.fillStyle = '#0891b2';
+    ctx.fillRect(fx, tagY, tagW, 18);
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(tagText, fx + 6, tagY + 9);
+    ctx.restore();
   }
 
   const dataUrl = offscreen.toDataURL('image/png');

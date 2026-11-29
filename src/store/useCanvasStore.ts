@@ -39,6 +39,7 @@ import {
 } from '../core/storage/index.ts';
 import type { WorkspaceBackupPageEntry } from '../core/export/index.ts';
 import { buildSocraticDemoPreset } from '../core/demo/index.ts';
+import type { InkFocusSelection } from '../core/vision/index.ts';
 import { useAiTraceStore } from './useAiTraceStore.ts';
 import { useTelemetryStore } from './useTelemetryStore.ts';
 
@@ -85,6 +86,8 @@ export interface CanvasStoreState {
   readonly strokes: readonly Stroke[];
   readonly canUndo: boolean;
   readonly canRedo: boolean;
+  readonly isFocusMode: boolean;
+  readonly focusSelection: InkFocusSelection | null;
 
   hydrate: () => Promise<void>;
   setViewportSize: (size: ViewportDimensions) => void;
@@ -100,6 +103,10 @@ export interface CanvasStoreState {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setTool: (tool: DrawTool) => void;
+  setFocusMode: (enabled: boolean) => void;
+  toggleFocusMode: () => void;
+  setFocusSelection: (selection: InkFocusSelection | null) => void;
+  clearFocusSelection: () => void;
   setActiveColor: (color: string) => void;
   setToolSize: (tool: DrawTool, size: number) => void;
   setPaperBackground: (background: PaperBackground, pageId?: string) => void;
@@ -255,6 +262,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     strokes: [],
     canUndo: false,
     canRedo: false,
+    isFocusMode: false,
+    focusSelection: null,
 
     hydrate: async () => {
       if (get().isHydrated) {
@@ -422,9 +431,25 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     },
 
     setTool: (activeTool) => {
-      set({ activeTool });
+      set({ activeTool, isFocusMode: false, focusSelection: null });
       persistPreferences();
     },
+
+    setFocusMode: (enabled) =>
+      set((state) => ({
+        isFocusMode: enabled,
+        ...(enabled ? {} : state.focusSelection ? {} : {}),
+      })),
+
+    toggleFocusMode: () =>
+      set((state) => ({
+        isFocusMode: !state.isFocusMode,
+        focusSelection: null,
+      })),
+
+    setFocusSelection: (focusSelection) => set({ focusSelection }),
+
+    clearFocusSelection: () => set({ focusSelection: null }),
 
     setActiveColor: (color) => {
       const tool = get().activeTool;
@@ -629,6 +654,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     clearCurrentPage: () => {
       const state = get();
       useTelemetryStore.getState().resetPage(state.activePageId);
+      set({ focusSelection: null });
       if (state.strokes.length === 0) {
         return;
       }
@@ -841,6 +867,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         strokes: [],
         canUndo: false,
         canRedo: false,
+        focusSelection: null,
       });
       useAiTraceStore.getState().syncActivePage(newPage.id);
       useTelemetryStore.getState().resetPage(newPage.id);
@@ -896,6 +923,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         strokes: [...scenario.baselineStrokes],
         canUndo: false,
         canRedo: false,
+        isFocusMode: false,
+        focusSelection: null,
       });
 
       useTelemetryStore.getState().seedSnapshot(newPage.id, scenario.telemetrySnapshot, now);
@@ -1009,6 +1038,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
         strokes: [],
         canUndo: historyManager.canUndo(pageId),
         canRedo: historyManager.canRedo(pageId),
+        focusSelection: null,
       });
       useAiTraceStore.getState().syncActivePage(pageId);
 

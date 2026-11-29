@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Flame, Lightbulb, Sparkles, X } from 'lucide-react';
 import {
   PEN_HIGHLIGHTER_DEFAULT_OPACITY,
   StrokeInputProcessor,
@@ -16,10 +17,15 @@ import {
   type ViewportState,
 } from '../core/canvas/index.ts';
 import {
+  analyzeInkFocusLasso,
+  buildInkFocusPrompt,
+  computeFocusPopoverPosition,
   computeGridMetrics,
   drawReferenceRulerGrid,
 } from '../core/vision/index.ts';
+import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
+import { useTelemetryStore } from '../store/useTelemetryStore.ts';
 
 interface CursorPreview {
   readonly x: number;
@@ -103,6 +109,10 @@ export function CanvasViewport() {
   const pressureSensitivity = useCanvasStore((s) => s.pressureSensitivity);
   const strokeSmoothing = useCanvasStore((s) => s.strokeSmoothing);
   const viewport = useCanvasStore((s) => s.viewport);
+  const viewportSize = useCanvasStore((s) => s.viewportSize);
+  const isFocusMode = useCanvasStore((s) => s.isFocusMode);
+  const focusSelection = useCanvasStore((s) => s.focusSelection);
+  const includeTelemetryDigest = useCanvasStore((s) => s.includeTelemetryDigest);
 
   const commitStroke = useCanvasStore((s) => s.commitStroke);
   const eraseStrokesByIds = useCanvasStore((s) => s.eraseStrokesByIds);
@@ -113,6 +123,11 @@ export function CanvasViewport() {
   const undo = useCanvasStore((s) => s.undo);
   const redo = useCanvasStore((s) => s.redo);
   const setTool = useCanvasStore((s) => s.setTool);
+  const setFocusMode = useCanvasStore((s) => s.setFocusMode);
+  const setFocusSelection = useCanvasStore((s) => s.setFocusSelection);
+  const clearFocusSelection = useCanvasStore((s) => s.clearFocusSelection);
+
+  const runScan = useAiTraceStore((s) => s.runScan);
 
   const activePage = useMemo(
     () => pages.find((page) => page.id === activePageId),
@@ -159,6 +174,17 @@ export function CanvasViewport() {
   // Eraser drag session state (kept in refs for zero-lag sweeps, committed once on pointerup)
   const erasedInGestureRef = useRef<Set<string>>(new Set());
   const lastEraserPointRef = useRef<Point | null>(null);
+
+  // Temporary Ink-as-Prompt focus lasso state (never persisted to IndexedDB)
+  const isFocusDragRef = useRef(false);
+  const focusPointsRef = useRef<Point[]>([]);
+  const [focusDraftPoints, setFocusDraftPoints] = useState<Point[]>([]);
+  const qHotkeyRef = useRef<{
+    readonly pressStartedAt: number;
+    readonly wasAlreadyStickyFocus: boolean;
+    drewDuringHold: boolean;
+  } | null>(null);
+  const restoreFocusAfterDragRef = useRef(false);
 
   const [cursor, setCursor] = useState<CursorPreview>({
     x: 0,
@@ -387,13 +413,14 @@ export function CanvasViewport() {
     return () => container.removeEventListener('wheel', handleWheel);
   }, [zoomAtScreenPoint]);
 
-  // Global keyboard shortcuts (Space pan, Ctrl/Cmd+0 reset, Undo/Redo & quick tool switches)
+  // Global keyboard shortcuts (Space pan, Q focus toggle/hold, Escape clear, Ctrl/Cmd+0 reset, Undo/Redo, Tools)
   useEffect(() => {
-    const releaseSpace = () => {
+    const releaseSpaceAndKeys = () => {
       if (isSpacePressedRef.current) {
         isSpacePressedRef.current = false;
         setIsSpacePressed(false);
       }
+      qHotkeyRef.current = null;
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -403,6 +430,15 @@ export function CanvasViewport() {
 
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
+
+      if (event.key === 'Escape') {
+        const store = useCanvasStore.getState();
+        if (store.focusSelection || store.isFocusMode) {
+          clearFocusSelection();
+          setFocusMode(false);
+        }
+        return;
+      }
 
       if ((event.code === 'Space' || event.key === ' ') && !mod && !event.altKey) {
         event.preventDefault();
@@ -442,25 +478,60 @@ export function CanvasViewport() {
           setTool('highlighter');
         } else if (key === 'e') {
           setTool('eraser');
+        } else if (key === 'q') {
+          event.preventDefault();
+          if (event.repeat) return;
+          const store = useCanvasStore.getState();
+          qHotkeyRef.current = {
+            pressStartedAt: performance.now(),
+            wasAlreadyStickyFocus: store.isFocusMode,
+            drewDuringHold: false,
+          };
+          restoreFocusAfterDragRef.current = false;
+          if (!store.isFocusMode) {
+            setFocusMode(true);
+          }
         }
       }
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
       if (event.code === 'Space' || event.key === ' ') {
-        releaseSpace();
+        if (isSpacePressedRef.current) {
+          isSpacePressedRef.current = false;
+          setIsSpacePressed(false);
+        }
+        return;
+      }
+
+      if (event.key.toLowerCase() === 'q') {
+        const qState = qHotkeyRef.current;
+        qHotkeyRef.current = null;
+        if (!qState) return;
+
+        const heldDurationMs = performance.now() - qState.pressStartedAt;
+        if (isFocusDragRef.current) {
+          restoreFocusAfterDragRef.current = true;
+          return;
+        }
+        if (qState.drewDuringHold || heldDurationMs >= 220) {
+          setFocusMode(false);
+        } else if (qState.wasAlreadyStickyFocus) {
+          clearFocusSelection();
+          setFocusMode(false);
+        }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', releaseSpace);
+    window.addEventListener('blur', releaseSpaceAndKeys);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', releaseSpace);
+      window.removeEventListener('blur', releaseSpaceAndKeys);
     };
-  }, [redo, resetViewport, setTool, undo]);
+  }, [clearFocusSelection, redo, resetViewport, setFocusMode, setTool, undo]);
 
   const rollbackTrialGesture = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -469,6 +540,9 @@ export function CanvasViewport() {
     }
     activePointerIdRef.current = null;
     activePointerKindRef.current = null;
+    isFocusDragRef.current = false;
+    focusPointsRef.current = [];
+    setFocusDraftPoints([]);
     processorRef.current.reset();
     clearLiveLayer();
 
@@ -567,6 +641,17 @@ export function CanvasViewport() {
 
     const vp = useCanvasStore.getState().viewport;
     const pagePt = screenToPage(x, y, vp);
+
+    if (useCanvasStore.getState().isFocusMode) {
+      clearFocusSelection();
+      isFocusDragRef.current = true;
+      focusPointsRef.current = [pagePt];
+      setFocusDraftPoints([pagePt]);
+      if (qHotkeyRef.current) {
+        qHotkeyRef.current.drewDuringHold = true;
+      }
+      return;
+    }
 
     if (activeTool === 'eraser') {
       erasedInGestureRef.current = new Set();
@@ -668,6 +753,23 @@ export function CanvasViewport() {
     const vp = useCanvasStore.getState().viewport;
     const screenSamples = extractPointerSamples(event.nativeEvent, rect);
 
+    if (isFocusDragRef.current) {
+      const minStep = 4 / Math.max(0.5, vp.scale);
+      let updated = false;
+      for (const sample of screenSamples) {
+        const pagePt = screenToPage(sample.x, sample.y, vp);
+        const last = focusPointsRef.current[focusPointsRef.current.length - 1];
+        if (!last || Math.hypot(pagePt.x - last.x, pagePt.y - last.y) >= minStep) {
+          focusPointsRef.current.push(pagePt);
+          updated = true;
+        }
+      }
+      if (updated) {
+        setFocusDraftPoints([...focusPointsRef.current]);
+      }
+      return;
+    }
+
     if (activeTool === 'eraser') {
       const radius = computePageEraserRadius(toolSizes.eraser, vp.scale);
       let changed = false;
@@ -763,6 +865,38 @@ export function CanvasViewport() {
     activePointerIdRef.current = null;
     activePointerKindRef.current = null;
 
+    if (isFocusDragRef.current) {
+      isFocusDragRef.current = false;
+      const rect = container?.getBoundingClientRect();
+      const vp = useCanvasStore.getState().viewport;
+      if (rect) {
+        const finalPt = screenToPage(event.clientX - rect.left, event.clientY - rect.top, vp);
+        focusPointsRef.current.push(finalPt);
+      }
+      const capturedPoints = [...focusPointsRef.current];
+      focusPointsRef.current = [];
+      setFocusDraftPoints([]);
+
+      if (restoreFocusAfterDragRef.current) {
+        restoreFocusAfterDragRef.current = false;
+        setFocusMode(false);
+      }
+
+      if (!cancelled && capturedPoints.length > 0) {
+        const { width, height } = viewportSizeRef.current;
+        const snapshot = useTelemetryStore.getState().getSnapshotForPage(activePageId);
+        const selection = analyzeInkFocusLasso(capturedPoints, {
+          canvasWidth: width,
+          canvasHeight: height,
+          telemetrySnapshot: snapshot,
+        });
+        if (selection) {
+          setFocusSelection(selection);
+        }
+      }
+      return;
+    }
+
     if (rafIdRef.current !== null) {
       window.cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
@@ -809,13 +943,67 @@ export function CanvasViewport() {
     }
   };
 
-  const cursorDiameter =
-    activeTool === 'eraser'
+  const handleFocusAction = (mode: 'socratic' | 'standard') => {
+    if (!focusSelection) return;
+    const prompt = buildInkFocusPrompt({
+      gridRangeLabel: focusSelection.gridRangeLabel,
+      bounds: focusSelection.bounds,
+      guidanceMode: mode,
+      localTelemetryDigest: focusSelection.localTelemetryDigest,
+    });
+    const highlight = {
+      bounds: focusSelection.bounds,
+      gridRangeLabel: focusSelection.gridRangeLabel,
+    };
+    const localDigest = includeTelemetryDigest ? focusSelection.localTelemetryDigest : '';
+
+    clearFocusSelection();
+    setFocusMode(false);
+
+    void runScan({
+      pageId: activePageId,
+      strokes,
+      width: viewportSize.width,
+      height: viewportSize.height,
+      theme,
+      includeTelemetryDigest,
+      telemetryDigest: localDigest,
+      userPromptOverride: prompt,
+      guidanceModeOverride: mode,
+      focusHighlight: highlight,
+    });
+  };
+
+  const activeLassoPoints =
+    focusDraftPoints.length > 1
+      ? focusDraftPoints
+      : focusSelection
+        ? focusSelection.points
+        : [];
+  const activeLassoPolyline =
+    activeLassoPoints.length > 1
+      ? activeLassoPoints.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ')
+      : '';
+  const focusPopoverPos = focusSelection
+    ? computeFocusPopoverPosition(
+        focusSelection.bounds,
+        viewport,
+        viewportSize.width,
+        viewportSize.height,
+        356,
+        48,
+      )
+    : null;
+
+  const cursorDiameter = isFocusMode
+    ? 22
+    : activeTool === 'eraser'
       ? toolSizes.eraser
       : Math.max(4, Math.min(toolSizes[activeTool] * viewport.scale, 96));
 
-  const cursorColor =
-    activeTool === 'eraser'
+  const cursorColor = isFocusMode
+    ? '#06b6d4'
+    : activeTool === 'eraser'
       ? undefined
       : resolveStrokeDisplayColor(activeStrokeStyle.color, theme);
 
@@ -862,7 +1050,118 @@ export function CanvasViewport() {
         className="absolute inset-0 w-full h-full pointer-events-none"
       />
 
-      {/* Floating Brush / Eraser Cursor Preview */}
+      {/* Layer 3.5: Transient Ink-as-Prompt Glowing Focus Lasso (never persisted to IndexedDB) */}
+      {activeLassoPolyline && (
+        <svg
+          data-testid="ink-focus-layer"
+          aria-hidden="true"
+          viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
+          className="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-hidden"
+        >
+          <g transform={`translate(${viewport.offsetX} ${viewport.offsetY}) scale(${viewport.scale})`}>
+            {focusSelection ? (
+              <polygon
+                points={activeLassoPolyline}
+                fill="rgba(6, 182, 212, 0.08)"
+                stroke="#22d3ee"
+                strokeOpacity={0.35}
+                strokeWidth={7 / Math.max(0.5, viewport.scale)}
+                strokeLinejoin="round"
+              />
+            ) : (
+              <polyline
+                points={activeLassoPolyline}
+                fill="none"
+                stroke="#22d3ee"
+                strokeOpacity={0.35}
+                strokeWidth={7 / Math.max(0.5, viewport.scale)}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+
+            {focusSelection ? (
+              <polygon
+                points={activeLassoPolyline}
+                fill="none"
+                stroke="#06b6d4"
+                strokeWidth={2.2 / Math.max(0.5, viewport.scale)}
+                strokeDasharray={`${8 / Math.max(0.5, viewport.scale)} ${5 / Math.max(0.5, viewport.scale)}`}
+                strokeLinejoin="round"
+                className="tracemind-focus-marching"
+                style={{ filter: 'drop-shadow(0 0 6px rgba(6, 182, 212, 0.7))' }}
+              />
+            ) : (
+              <polyline
+                points={activeLassoPolyline}
+                fill="none"
+                stroke="#06b6d4"
+                strokeWidth={2.2 / Math.max(0.5, viewport.scale)}
+                strokeDasharray={`${8 / Math.max(0.5, viewport.scale)} ${5 / Math.max(0.5, viewport.scale)}`}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ filter: 'drop-shadow(0 0 6px rgba(6, 182, 212, 0.7))' }}
+              />
+            )}
+          </g>
+        </svg>
+      )}
+
+      {/* Smart Zero-Typing Floating Focus Action Pill */}
+      {focusSelection && focusPopoverPos && (
+        <div
+          data-testid="ink-focus-action-bar"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            left: focusPopoverPos.left,
+            top: focusPopoverPos.top,
+          }}
+          className="fixed z-40 flex items-center gap-1 p-1.5 rounded-2xl border border-cyan-300/80 bg-white/95 text-zinc-800 shadow-xl shadow-cyan-950/15 backdrop-blur-xl dark:border-cyan-700/70 dark:bg-zinc-900/95 dark:text-zinc-100 dark:shadow-black/50"
+        >
+          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-cyan-50 text-cyan-700 text-[11px] font-mono font-semibold dark:bg-cyan-950/60 dark:text-cyan-300 shrink-0">
+            {focusSelection.localTelemetry.hasAnomaly && (
+              <Flame className="w-3 h-3 text-amber-500 shrink-0" />
+            )}
+            <span>{focusSelection.gridRangeLabel}</span>
+          </span>
+
+          <button
+            type="button"
+            data-testid="focus-action-socratic"
+            title="免打字：围绕圈选区域给出 Tier 1 苏格拉底启发线索"
+            onClick={() => handleFocusAction('socratic')}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-xl bg-indigo-600 text-white text-[11px] font-medium hover:bg-indigo-500 transition-colors whitespace-nowrap"
+          >
+            <Lightbulb className="w-3 h-3 shrink-0" />
+            <span>苏格拉底启发</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="focus-action-direct"
+            title="免打字：直接对该局部区域进行全面解析与引线标注"
+            onClick={() => handleFocusAction('standard')}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-xl bg-cyan-600 text-white text-[11px] font-medium hover:bg-cyan-500 transition-colors whitespace-nowrap"
+          >
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span>直接局部解析</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="focus-action-cancel"
+            title="取消圈选"
+            aria-label="取消圈选"
+            onClick={() => clearFocusSelection()}
+            className="inline-flex items-center gap-0.5 h-7 px-2 rounded-xl text-[11px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 transition-colors whitespace-nowrap"
+          >
+            <X className="w-3 h-3" />
+            <span>取消</span>
+          </button>
+        </div>
+      )}
+
+      {/* Floating Brush / Eraser / Focus Cursor Preview */}
       {cursor.visible && !isSpacePressed && !isPanning && (
         <div
           aria-hidden="true"
@@ -871,14 +1170,16 @@ export function CanvasViewport() {
             width: cursorDiameter,
             height: cursorDiameter,
             transform: `translate3d(${cursor.x - cursorDiameter / 2}px, ${cursor.y - cursorDiameter / 2}px, 0)`,
-            border:
-              activeTool === 'eraser'
+            border: isFocusMode
+              ? '1.5px dashed #06b6d4'
+              : activeTool === 'eraser'
                 ? theme === 'dark'
                   ? '1.5px solid rgba(244, 244, 245, 0.78)'
                   : '1.5px solid rgba(24, 24, 27, 0.72)'
                 : `1.5px solid ${cursorColor ?? '#18181b'}`,
-            backgroundColor:
-              activeTool === 'eraser'
+            backgroundColor: isFocusMode
+              ? 'rgba(6, 182, 212, 0.10)'
+              : activeTool === 'eraser'
                 ? theme === 'dark'
                   ? 'rgba(255, 255, 255, 0.08)'
                   : 'rgba(24, 24, 27, 0.06)'
