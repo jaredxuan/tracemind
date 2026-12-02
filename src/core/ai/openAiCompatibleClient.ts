@@ -1,9 +1,15 @@
 import type { GridSnapshotResult } from '../vision/gridSnapshot.ts';
 import type { CanvasGeometrySummary } from '../vision/strokeSummary.ts';
+import {
+  buildFollowUpInstructionAddendum,
+  buildNormalizedConversationHistory,
+  formatFollowUpContextSeedMessage,
+} from './followUpContext.ts';
 import { buildUnifiedScanInstruction } from './prompts.ts';
 import {
   mapHttpFailureToAiError,
   parseStructuredScanJson,
+  type ContentBounds,
 } from './responseParser.ts';
 import {
   isOfficialDeepSeekEndpoint,
@@ -16,6 +22,7 @@ import {
   AiClientError,
   DEFAULT_DEEPSEEK_ENDPOINT,
   DEFAULT_DEEPSEEK_MODEL,
+  type AiFollowUpContext,
   type AiProviderId,
   type AiScanResult,
   type AnalysisMode,
@@ -25,26 +32,28 @@ import {
 export function buildDeepSeekPrompts(
   summary: CanvasGeometrySummary,
   mode: AnalysisMode,
-  telemetryDigest?: string,
   guidanceMode?: GuidanceMode,
+  strokeAnchorContext?: string,
+  isFollowUp?: boolean,
 ): { readonly systemPrompt: string; readonly userPrompt: string } {
-  const trimmedTelemetry = telemetryDigest?.trim() ?? '';
+  const baseInstruction = buildUnifiedScanInstruction({
+    mode,
+    width: summary.width,
+    height: summary.height,
+    userPrompt: summary.userPrompt,
+    strokeAnchorContext,
+    isVisionInput: false,
+    guidanceMode,
+  });
+
   const systemPrompt = [
-    buildUnifiedScanInstruction({
-      mode,
-      width: summary.width,
-      height: summary.height,
-      userPrompt: summary.userPrompt,
-      telemetryDigest: trimmedTelemetry || undefined,
-      isVisionInput: false,
-      guidanceMode,
-    }),
+    baseInstruction,
+    ...(isFollowUp ? [buildFollowUpInstructionAddendum(false)] : []),
     'Output strictly valid JSON only, with no markdown code fences or commentary outside the JSON object.',
   ].join('\n\n');
 
   const userPrompt = [
-    'Analyze the user drawing described by the local stroke geometry digest below and output strict JSON with diagnosis, tracePaths, and traceLabels.',
-    ...(trimmedTelemetry ? ['', `作画过程遥测上下文：${trimmedTelemetry}`] : []),
+    'Analyze the user drawing described by the local stroke geometry digest below and output strict JSON with diagnosis, traceAnchors (2 to 6 numbered callouts with x, y, radius, title, detail, stepIndex, tier, hint), optional straight tracePaths, and traceLabels.',
     '',
     summary.promptText,
   ].join('\n');
@@ -56,9 +65,11 @@ export function buildOpenAiCompatibleRequestBody(options: {
   readonly summary?: CanvasGeometrySummary;
   readonly snapshot?: GridSnapshotResult;
   readonly supportsVision?: boolean;
+  readonly hasReferenceImages?: boolean;
   readonly userPrompt?: string;
-  readonly telemetryDigest?: string;
+  readonly strokeAnchorContext?: string;
   readonly guidanceMode?: GuidanceMode;
+  readonly followUpContext?: AiFollowUpContext;
   readonly mode: AnalysisMode;
   readonly model: string;
   readonly endpoint?: string;
@@ -66,15 +77,37 @@ export function buildOpenAiCompatibleRequestBody(options: {
   const useVision = Boolean(options.supportsVision && options.snapshot);
 
   if (useVision && options.snapshot) {
-    const instruction = buildUnifiedScanInstruction({
+    const baseInstruction = buildUnifiedScanInstruction({
       mode: options.mode,
       width: options.snapshot.width,
       height: options.snapshot.height,
       userPrompt: options.userPrompt,
-      telemetryDigest: options.telemetryDigest,
+      strokeAnchorContext: options.strokeAnchorContext,
       isVisionInput: true,
+      hasReferenceImages: options.hasReferenceImages,
       guidanceMode: options.guidanceMode,
     });
+    const fullInstruction = options.followUpContext
+      ? `${baseInstruction}\n\n${buildFollowUpInstructionAddendum(true)}`
+      : baseInstruction;
+
+    const historyMessages = options.followUpContext
+      ? buildNormalizedConversationHistory(
+          options.followUpContext,
+          formatFollowUpContextSeedMessage(options.followUpContext),
+        ).map((msg) => ({
+          role: msg.role,
+          content: msg.text,
+        }))
+      : [];
+
+    const finalUserText = options.followUpContext
+      ? `请结合最新画板图像与以上上下文，回答用户追问并严格输出 JSON：${
+          options.followUpContext.question || options.userPrompt?.trim() || ''
+        }`
+      : options.userPrompt?.trim()
+        ? `请结合画板图像与提示词完成分析并严格输出 JSON：${options.userPrompt.trim()}`
+        : '请分析这张带有 10×10 标尺坐标网格的画板图像，并严格输出 JSON。';
 
     return {
       model: options.model,
@@ -82,16 +115,15 @@ export function buildOpenAiCompatibleRequestBody(options: {
       messages: [
         {
           role: 'system',
-          content: `${instruction}\n\nOutput strictly valid JSON only matching the schema.`,
+          content: `${fullInstruction}\n\nOutput strictly valid JSON only matching the schema.`,
         },
+        ...historyMessages,
         {
           role: 'user',
           content: [
             {
               type: 'text',
-              text: options.userPrompt?.trim()
-                ? `请结合画板图像与提示词完成分析并严格输出 JSON：${options.userPrompt.trim()}`
-                : '请分析这张带有 10×10 标尺坐标网格的画板图像，并严格输出 JSON。',
+              text: finalUserText,
             },
             {
               type: 'image_url',
@@ -116,8 +148,9 @@ export function buildOpenAiCompatibleRequestBody(options: {
   const { systemPrompt, userPrompt } = buildDeepSeekPrompts(
     options.summary,
     options.mode,
-    options.telemetryDigest,
     options.guidanceMode,
+    options.strokeAnchorContext,
+    Boolean(options.followUpContext),
   );
   const endpointLower = (options.endpoint ?? '').toLowerCase();
   const includeJsonObjectFormat =
@@ -129,13 +162,34 @@ export function buildOpenAiCompatibleRequestBody(options: {
     endpointLower.includes('moonshot.cn') ||
     endpointLower.includes('dashscope.aliyuncs.com');
 
+  const historyMessages = options.followUpContext
+    ? buildNormalizedConversationHistory(
+        options.followUpContext,
+        formatFollowUpContextSeedMessage(options.followUpContext),
+      ).map((msg) => ({
+        role: msg.role,
+        content: msg.text,
+      }))
+    : [];
+
+  const finalUserPrompt = options.followUpContext
+    ? [
+        `请继续围绕以上分析回答用户的追问（并附带最新画布几何摘要），严格输出 JSON：${
+          options.followUpContext.question || options.userPrompt?.trim() || ''
+        }`,
+        '',
+        options.summary.promptText,
+      ].join('\n')
+    : userPrompt;
+
   return {
     model: options.model,
     temperature: 0.2,
     ...(includeJsonObjectFormat ? { response_format: { type: 'json_object' } } : {}),
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
+      ...historyMessages,
+      { role: 'user', content: finalUserPrompt },
     ],
   };
 }
@@ -172,9 +226,12 @@ export interface AnalyzeCanvasWithOpenAiOptions {
   readonly summary?: CanvasGeometrySummary;
   readonly snapshot?: GridSnapshotResult;
   readonly supportsVision?: boolean;
+  readonly hasReferenceImages?: boolean;
+  readonly contentBounds?: ContentBounds | undefined;
   readonly userPrompt?: string;
-  readonly telemetryDigest?: string;
+  readonly strokeAnchorContext?: string;
   readonly guidanceMode?: GuidanceMode;
+  readonly followUpContext?: AiFollowUpContext;
   readonly mode: AnalysisMode;
   readonly apiKey?: string;
   readonly endpoint?: string;
@@ -227,11 +284,15 @@ export async function analyzeCanvasWithOpenAiCompatible(
     ...(options.summary ? { summary: options.summary } : {}),
     ...(options.snapshot ? { snapshot: options.snapshot } : {}),
     supportsVision,
+    ...(options.hasReferenceImages !== undefined
+      ? { hasReferenceImages: options.hasReferenceImages }
+      : {}),
     ...(options.userPrompt !== undefined ? { userPrompt: options.userPrompt } : {}),
-    ...(options.telemetryDigest !== undefined
-      ? { telemetryDigest: options.telemetryDigest }
+    ...(options.strokeAnchorContext !== undefined
+      ? { strokeAnchorContext: options.strokeAnchorContext }
       : {}),
     ...(options.guidanceMode !== undefined ? { guidanceMode: options.guidanceMode } : {}),
+    ...(options.followUpContext ? { followUpContext: options.followUpContext } : {}),
     mode: options.mode,
     model,
     endpoint,
@@ -300,7 +361,21 @@ export async function analyzeCanvasWithOpenAiCompatible(
       );
     }
 
-    return parseStructuredScanJson(content, providerId, options.mode, model, providerLabel);
+    const targetW = options.snapshot?.width ?? options.summary?.width;
+    const targetH = options.snapshot?.height ?? options.summary?.height;
+    const parseOptions = {
+      ...(targetW && targetH ? { canvasWidth: targetW, canvasHeight: targetH } : {}),
+      ...(options.contentBounds ? { contentBounds: options.contentBounds } : {}),
+      ...(options.followUpContext ? { allowEmptyOverlays: true } : {}),
+    };
+    return parseStructuredScanJson(
+      content,
+      providerId,
+      options.mode,
+      model,
+      providerLabel,
+      Object.keys(parseOptions).length > 0 ? parseOptions : undefined,
+    );
   } catch (error) {
     if (error instanceof AiClientError) {
       throw error;

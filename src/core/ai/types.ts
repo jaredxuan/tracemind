@@ -37,7 +37,7 @@ export const ANALYSIS_MODE_ORDER: readonly AnalysisMode[] = [
 ];
 
 export const DEFAULT_AI_PROVIDER: AiProviderId = 'gemini';
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 export const DEFAULT_DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/chat/completions';
 export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-chat';
 
@@ -146,14 +146,45 @@ export interface TraceLabelItem {
   readonly hint?: string;
 }
 
+export interface TraceAnchorItem {
+  readonly id: string;
+  readonly number: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius?: number;
+  readonly title: string;
+  readonly detail: string;
+  readonly color?: string;
+  readonly stepIndex: number;
+  readonly tier?: SocraticTier;
+  readonly hint?: string;
+}
+
 export interface AiScanResult {
   readonly provider: AiProviderId;
   readonly providerLabel?: string;
   readonly mode: AnalysisMode;
   readonly model: string;
   readonly diagnosis: string;
+  readonly traceAnchors?: readonly TraceAnchorItem[];
   readonly tracePaths: readonly TracePathStep[];
   readonly traceLabels: readonly TraceLabelItem[];
+}
+
+export interface TraceFollowUpTurn {
+  readonly id: string;
+  readonly role: 'user' | 'assistant';
+  readonly text: string;
+  readonly anchorNumber?: number;
+  readonly stepTitle?: string;
+  readonly createdAt: number;
+}
+
+export interface AiFollowUpContext {
+  readonly previousDiagnosis: string;
+  readonly anchorsSummary: string;
+  readonly history: readonly TraceFollowUpTurn[];
+  readonly question: string;
 }
 
 export type GeminiScanResult = AiScanResult;

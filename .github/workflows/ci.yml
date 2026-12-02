@@ -24,6 +24,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run static hygiene & lint check
+        run: npm run lint
+
       - name: Run TypeScript typecheck
         run: npm run typecheck
 

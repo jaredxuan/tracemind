@@ -18,9 +18,9 @@ import {
   sampleSvgReferencePaths,
   selectTraceForTier,
 } from '../core/evaluation/index.ts';
+import { resolveActivePageSize } from '../store/canvasStoreHelpers.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
-import { useTelemetryStore } from '../store/useTelemetryStore.ts';
 
 function resolveScoreBadge(score: number): {
   readonly label: string;
@@ -49,9 +49,11 @@ function resolveScoreBadge(score: number): {
 }
 
 export function TraceEvaluationHud() {
+  const pages = useCanvasStore((s) => s.pages);
   const activePageId = useCanvasStore((s) => s.activePageId);
   const strokes = useCanvasStore((s) => s.strokes);
   const viewportSize = useCanvasStore((s) => s.viewportSize);
+  const { pageWidth, pageHeight } = resolveActivePageSize(pages, activePageId, viewportSize);
 
   const sessionsByPage = useAiTraceStore((s) => s.sessionsByPage);
   const practiceModeEnabled = useAiTraceStore((s) => s.practiceModeEnabled);
@@ -68,29 +70,25 @@ export function TraceEvaluationHud() {
   const evaluateAdaptivePracticeStroke = useAiTraceStore(
     (s) => s.evaluateAdaptivePracticeStroke,
   );
-  const syncTelemetryFrictionAdaptive = useAiTraceStore(
-    (s) => s.syncTelemetryFrictionAdaptive,
-  );
   const toggleMicroDrill = useAiTraceStore((s) => s.toggleMicroDrill);
   const dismissAdaptiveFeedback = useAiTraceStore((s) => s.dismissAdaptiveFeedback);
 
-  const latestDigest = useTelemetryStore((s) => s.latestDigest);
-
   const session = sessionsByPage[activePageId];
   const prevPracticeIdsRef = useRef<Set<string>>(new Set());
+  const sessionKeyRef = useRef<string>('');
 
-  // Target reference paths: full set in Standard mode; unlocked + next tier in Socratic mode
+  // Target reference paths: full set in Standard mode; strictly currently unlocked tiers in Socratic mode
   const targetReferencePaths = useMemo(() => {
     if (!session) return [];
     if (adaptiveState.guidanceMode !== 'socratic') {
       return session.result.tracePaths;
     }
-    const maxEvalTier = Math.min(3, adaptiveState.unlockedTier + 1) as 1 | 2 | 3;
     return selectTraceForTier(
       session.result.tracePaths,
       session.result.traceLabels,
-      maxEvalTier,
+      adaptiveState.unlockedTier,
       'socratic',
+      session.result.traceAnchors ?? [],
     ).visiblePaths;
   }, [session, adaptiveState.guidanceMode, adaptiveState.unlockedTier]);
 
@@ -106,52 +104,35 @@ export function TraceEvaluationHud() {
     return strokes.filter((stroke) => !baselineSet.has(stroke.id));
   }, [session, strokes]);
 
-  // Reset tracked stroke IDs when page or session changes so baseline strokes aren't re-evaluated
-  useEffect(() => {
-    prevPracticeIdsRef.current = new Set(practiceStrokes.map((s) => s.id));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePageId, session?.createdAt]);
-
   // Trigger real-time closed-loop adaptive controller on each new stroke completed (onStrokeEnd)
   useEffect(() => {
     if (!session || !practiceModeEnabled) {
       return;
     }
+    const nextSessionKey = `${activePageId}:${session.createdAt}`;
+    if (sessionKeyRef.current !== nextSessionKey) {
+      sessionKeyRef.current = nextSessionKey;
+      prevPracticeIdsRef.current = new Set(practiceStrokes.map((s) => s.id));
+      return;
+    }
+
     const prevIds = prevPracticeIdsRef.current;
     const newlyAdded = practiceStrokes.filter((s) => !prevIds.has(s.id));
     prevPracticeIdsRef.current = new Set(practiceStrokes.map((s) => s.id));
 
     if (newlyAdded.length > 0 && adaptiveState.guidanceMode === 'socratic') {
       const latest = newlyAdded[newlyAdded.length - 1]!;
-      evaluateAdaptivePracticeStroke(latest, viewportSize.width, viewportSize.height);
+      evaluateAdaptivePracticeStroke(latest, pageWidth, pageHeight);
     }
   }, [
+    activePageId,
     adaptiveState.guidanceMode,
     evaluateAdaptivePracticeStroke,
+    pageHeight,
+    pageWidth,
     practiceModeEnabled,
     practiceStrokes,
     session,
-    viewportSize.height,
-    viewportSize.width,
-  ]);
-
-  // React immediately when a user hits an erase/undo friction hotzone while blocked
-  useEffect(() => {
-    if (!session || !practiceModeEnabled || adaptiveState.guidanceMode !== 'socratic') {
-      return;
-    }
-    if (latestDigest.hotEraseUndoZones.length === 0) {
-      return;
-    }
-    syncTelemetryFrictionAdaptive(viewportSize.width, viewportSize.height);
-  }, [
-    adaptiveState.guidanceMode,
-    latestDigest,
-    practiceModeEnabled,
-    session,
-    syncTelemetryFrictionAdaptive,
-    viewportSize.height,
-    viewportSize.width,
   ]);
 
   // Evaluate Chamfer distance & deviations whenever newly drawn practice strokes change
@@ -161,11 +142,12 @@ export function TraceEvaluationHud() {
       return;
     }
 
-    const scaleX = viewportSize.width > 0 ? session.snapshotWidth / viewportSize.width : 1;
-    const scaleY = viewportSize.height > 0 ? session.snapshotHeight / viewportSize.height : 1;
+    const scaleX = pageWidth > 0 ? session.snapshotWidth / pageWidth : 1;
+    const scaleY = pageHeight > 0 ? session.snapshotHeight / pageHeight : 1;
     const userGroups = resampleUserStrokes(practiceStrokes, 6, scaleX, scaleY);
     const result = evaluateSampledPointSets(userGroups, referencePoints, {
       deviationThresholdPx,
+      coverageRadiusPx: deviationThresholdPx,
     });
 
     setEvaluationResult(result);
@@ -177,15 +159,25 @@ export function TraceEvaluationHud() {
     }
   }, [
     deviationThresholdPx,
+    pageHeight,
+    pageWidth,
     practiceModeEnabled,
     practiceStrokes,
     referencePoints,
     session,
     setEvaluationResult,
     setHighlightDeviations,
-    viewportSize.height,
-    viewportSize.width,
   ]);
+
+  const feedback = adaptiveState.activeFeedback;
+
+  useEffect(() => {
+    if (!feedback || feedback.tone !== 'restraint') return;
+    const timer = window.setTimeout(() => {
+      dismissAdaptiveFeedback();
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [dismissAdaptiveFeedback, feedback]);
 
   if (!session) {
     return null;
@@ -199,19 +191,41 @@ export function TraceEvaluationHud() {
     (max, seg) => Math.max(max, seg.maxDeviationPx),
     0,
   );
-  const feedback = adaptiveState.activeFeedback;
+
+  // When practice scoring is paused and no transient feedback is showing, collapse to a quiet corner pill
+  if (!practiceModeEnabled && !feedback) {
+    return (
+      <div
+        data-testid="trace-evaluation-hud"
+        aria-label="临摹契合度评估"
+        className="fixed top-14 left-3.5 z-30"
+      >
+        <button
+          type="button"
+          data-testid="practice-mode-toggle"
+          aria-pressed={false}
+          title="开启临摹练习评分"
+          onClick={togglePracticeMode}
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full tm-glass text-[11px] font-medium text-[var(--tm-ink-muted)] hover:text-[var(--tm-ink)] transition-colors"
+        >
+          <Target className="w-3.5 h-3.5 shrink-0" />
+          <span>临摹练习</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <aside
       data-testid="trace-evaluation-hud"
       aria-label="临摹契合度评估"
-      className="fixed top-16 left-4 z-30 w-68 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-200/90 bg-white/92 p-3.5 text-zinc-800 shadow-xl shadow-zinc-900/10 backdrop-blur-xl transition-colors duration-200 dark:border-zinc-700/80 dark:bg-zinc-900/92 dark:text-zinc-100 dark:shadow-black/50"
+      className="fixed top-14 left-3.5 z-30 w-60 max-w-[calc(100vw-2rem)] rounded-2xl tm-glass p-3 transition-colors duration-200"
     >
       {/* Header Row */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Target className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-          <span className="text-xs font-semibold truncate">临摹练习模式</span>
+          <Target className="w-3.5 h-3.5 text-[var(--tm-studio)] shrink-0" />
+          <span className="text-xs font-medium truncate">临摹评分</span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -221,10 +235,10 @@ export function TraceEvaluationHud() {
             aria-pressed={practiceModeEnabled}
             title={practiceModeEnabled ? '点击暂停临摹评分' : '点击开启临摹评分'}
             onClick={togglePracticeMode}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium transition-colors ${
               practiceModeEnabled
-                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
+                ? 'tm-studio-badge'
+                : 'text-[var(--tm-ink-muted)] hover:bg-[var(--tm-surface-subtle)]'
             }`}
           >
             {practiceModeEnabled ? (
@@ -251,7 +265,7 @@ export function TraceEvaluationHud() {
                 strokes.map((s) => s.id),
               )
             }
-            className="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
+            className="w-6 h-6 rounded-lg flex items-center justify-center tm-subtle hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)] transition-colors"
           >
             <RotateCcw className="w-3 h-3" />
           </button>
@@ -260,174 +274,157 @@ export function TraceEvaluationHud() {
 
       {/* Body */}
       {!practiceModeEnabled ? (
-        <p className="mt-2.5 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-          临摹评分已暂停。开启“练习中”后，新画笔迹将实时计算与参考轨迹的契合度。
-        </p>
+        <p className="mt-2 text-[11px] tm-muted">评分已暂停</p>
       ) : referencePoints.length === 0 ? (
         <div
           data-testid="practice-no-paths-state"
-          className="mt-3 rounded-xl bg-zinc-100/80 dark:bg-zinc-800/60 px-3 py-2.5 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300"
+          className="mt-2.5 text-[11px] tm-muted"
         >
-          本次结果仅包含文字标签（无几何参考线），可直接点击右侧“确认写入笔记”。
+          {adaptiveState.guidanceMode === 'socratic' && (session.result.traceAnchors?.length ?? 0) > 0
+            ? '纯锚点引导中，落笔偏离锚区将自动提示下一层'
+            : '仅文本/锚点步骤，无几何轨迹评分'}
         </div>
       ) : !hasUserStrokes ? (
         <div
           data-testid="practice-waiting-state"
-          className="mt-3 rounded-xl bg-zinc-100/80 dark:bg-zinc-800/60 px-3 py-2.5 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-300"
+          className="mt-2.5 text-[11px] tm-muted"
         >
-          等待落笔练习… 请沿着参考线描摹，系统将实时评估契合度。
+          沿引导线落笔即可实时评分
         </div>
       ) : (
-        <div className="mt-3 space-y-2.5">
+        <div className="mt-2.5 space-y-2.5">
           {/* Score Hero */}
-          <div className="flex items-end justify-between">
-            <div>
-              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                临摹契合度
-              </div>
-              <div className="flex items-baseline gap-1 mt-0.5">
-                <span
-                  data-testid="trace-fit-score"
-                  className={`text-2xl font-bold tabular-nums leading-none ${badge.textClass}`}
-                >
-                  {score}
-                </span>
-                <span className="text-[11px] text-zinc-400 dark:text-zinc-500">/ 100</span>
-              </div>
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-1">
+              <span
+                data-testid="trace-fit-score"
+                className={`text-2xl font-semibold tabular-nums leading-none ${badge.textClass}`}
+              >
+                {score}
+              </span>
+              <span className="text-[11px] tm-subtle">/ 100</span>
             </div>
 
-            <span
-              className={`px-2 py-0.5 rounded-lg text-[11px] font-medium bg-zinc-100 dark:bg-zinc-800 ${badge.textClass}`}
-            >
+            <span className={`text-[11px] font-medium ${badge.textClass}`}>
               {badge.label}
             </span>
           </div>
 
-          {/* Progress Bar */}
-          <div className="w-full h-1.5 rounded-full bg-zinc-200/80 dark:bg-zinc-800 overflow-hidden">
+          {/* Hairline Progress */}
+          <div className="w-full h-1 rounded-full bg-[var(--tm-surface-subtle)] overflow-hidden">
             <div
               className={`h-full rounded-full transition-all duration-200 ${badge.barClass}`}
               style={{ width: `${score}%` }}
             />
           </div>
 
-          {/* Sub-Metrics */}
-          <div className="grid grid-cols-3 gap-1.5 pt-0.5 text-center">
-            <div className="rounded-xl bg-zinc-100/70 dark:bg-zinc-800/60 px-1.5 py-1.5">
-              <div className="text-[10px] text-zinc-400 dark:text-zinc-500">双向偏差</div>
+          {/* Typographic Metrics */}
+          <div className="grid grid-cols-3 gap-2 pt-2 border-t tm-divider text-center">
+            <div>
+              <div className="text-[10px] tm-subtle">偏差</div>
               <div
                 data-testid="trace-chamfer-dist"
-                className="text-[11px] font-semibold tabular-nums text-zinc-700 dark:text-zinc-200"
+                className="text-[11px] font-medium tabular-nums"
               >
                 {evaluationResult?.chamferDistancePx.toFixed(1)}px
               </div>
             </div>
-            <div className="rounded-xl bg-zinc-100/70 dark:bg-zinc-800/60 px-1.5 py-1.5">
-              <div className="text-[10px] text-zinc-400 dark:text-zinc-500">落笔精准</div>
-              <div className="text-[11px] font-semibold tabular-nums text-zinc-700 dark:text-zinc-200">
+            <div>
+              <div className="text-[10px] tm-subtle">精准</div>
+              <div className="text-[11px] font-medium tabular-nums">
                 {evaluationResult?.precisionScore ?? 0}分
               </div>
             </div>
-            <div className="rounded-xl bg-zinc-100/70 dark:bg-zinc-800/60 px-1.5 py-1.5">
-              <div className="text-[10px] text-zinc-400 dark:text-zinc-500">覆盖率</div>
-              <div className="text-[11px] font-semibold tabular-nums text-zinc-700 dark:text-zinc-200">
+            <div>
+              <div className="text-[10px] tm-subtle">覆盖</div>
+              <div className="text-[11px] font-medium tabular-nums">
                 {Math.round((evaluationResult?.coverageRatio ?? 0) * 100)}%
               </div>
             </div>
           </div>
 
-          {/* Deviation Alert & Highlight Button */}
+          {/* Deviation Alert & Low-Saturation Controls */}
           {deviatedSegments.length > 0 ? (
             <div
               data-testid="deviation-alert-box"
-              className="rounded-xl border border-amber-200/80 bg-amber-50/80 p-2.5 dark:border-amber-900/50 dark:bg-amber-950/30"
+              className="pt-2 border-t tm-divider space-y-1.5"
             >
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <div className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   {deviatedSegments.length} 段偏离 &gt;{deviationThresholdPx}px（峰值{' '}
                   {Math.round(maxDeviation)}px）
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="highlight-deviations-button"
-                aria-pressed={highlightDeviations}
-                onClick={toggleHighlightDeviations}
-                className={`mt-2 w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
-                  highlightDeviations
-                    ? 'bg-rose-600 text-white shadow-xs hover:bg-rose-500'
-                    : 'bg-amber-500 text-white hover:bg-amber-600 shadow-xs'
-                }`}
-              >
-                <Highlighter className="w-3 h-3" />
-                <span>{highlightDeviations ? '正在闪烁提示 · 点击关闭' : '高亮偏离段'}</span>
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="highlight-deviations-button"
+                  aria-pressed={highlightDeviations}
+                  onClick={toggleHighlightDeviations}
+                  className={`flex items-center justify-center gap-1 h-7 px-2 rounded-lg text-[11px] font-medium transition-colors ${
+                    highlightDeviations
+                      ? 'tm-pill-active'
+                      : 'bg-[var(--tm-surface-subtle)] hover:bg-[var(--tm-border)]'
+                  }`}
+                >
+                  <Highlighter className="w-3 h-3 shrink-0" />
+                  <span>{highlightDeviations ? '隐藏偏离' : '标出偏离'}</span>
+                </button>
 
-              <button
-                type="button"
-                data-testid="hud-micro-drill-button"
-                aria-pressed={adaptiveState.microDrillActive}
-                onClick={() => toggleMicroDrill()}
-                className={`mt-1.5 w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
-                  adaptiveState.microDrillActive
-                    ? 'bg-sky-600 text-white shadow-xs hover:bg-sky-500'
-                    : 'bg-white/90 text-sky-700 border border-sky-200 hover:bg-sky-50 dark:bg-zinc-900/80 dark:text-sky-300 dark:border-sky-800'
-                }`}
-              >
-                <Repeat className="w-3 h-3" />
-                <span>
-                  {adaptiveState.microDrillActive
-                    ? '停止 0.5x 慢放微练'
-                    : '偏离段慢放微练 (0.5x)'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  data-testid="hud-micro-drill-button"
+                  aria-pressed={adaptiveState.microDrillActive}
+                  onClick={() => toggleMicroDrill()}
+                  className={`flex items-center justify-center gap-1 h-7 px-2 rounded-lg text-[11px] font-medium transition-colors ${
+                    adaptiveState.microDrillActive
+                      ? 'tm-studio-badge'
+                      : 'bg-[var(--tm-surface-subtle)] hover:bg-[var(--tm-border)]'
+                  }`}
+                >
+                  <Repeat className="w-3 h-3 shrink-0" />
+                  <span>{adaptiveState.microDrillActive ? '退出慢放' : '0.5x 慢放'}</span>
+                </button>
+              </div>
             </div>
           ) : (evaluationResult?.coverageRatio ?? 0) < 0.75 || score < 60 ? (
             <div
               data-testid="partial-coverage-badge"
-              className="flex items-center gap-1.5 rounded-xl bg-sky-50/85 dark:bg-sky-950/35 px-2.5 py-2 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+              className="flex items-center gap-1.5 pt-1.5 text-[11px] tm-muted"
             >
-              <Target className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-              <span>已画部分贴合参考线，请继续完成其余笔画</span>
+              <Target className="w-3 h-3 text-[var(--tm-studio)] shrink-0" />
+              <span>当前贴合，请继续其余笔画</span>
             </div>
           ) : (
             <div
               data-testid="no-deviation-badge"
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 px-2.5 py-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+              className="flex items-center gap-1.5 pt-1.5 text-[11px] text-[var(--tm-studio)]"
             >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>笔迹贴合良好，无显著偏离</span>
+              <CheckCircle2 className="w-3 h-3 shrink-0" />
+              <span>笔迹贴合良好</span>
             </div>
           )}
         </div>
       )}
 
-      {/* Adaptive Closed-Loop Feedback Toast (Restraint / Escalation / Micro-Drill) */}
+      {/* Momentary Studio Toast */}
       {feedback && (
         <div
           data-testid="adaptive-feedback-toast"
-          className={`mt-2.5 rounded-xl border p-2.5 text-[11px] transition-all ${
-            feedback.tone === 'restraint'
-              ? 'border-emerald-200/90 bg-emerald-50/85 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-200'
-              : feedback.tone === 'escalate'
-                ? 'border-amber-200/90 bg-amber-50/85 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200'
-                : feedback.tone === 'micro_drill'
-                  ? 'border-sky-200/90 bg-sky-50/85 text-sky-800 dark:border-sky-900/60 dark:bg-sky-950/35 dark:text-sky-200'
-                  : 'border-indigo-200/90 bg-indigo-50/85 text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200'
-          }`}
+          className="mt-2.5 pt-2.5 border-t tm-divider text-[11px]"
         >
           <div className="flex items-start gap-1.5">
             {feedback.tone === 'restraint' ? (
-              <Sparkles className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              <Sparkles className="w-3.5 h-3.5 text-[var(--tm-studio)] shrink-0 mt-0.5" />
             ) : feedback.tone === 'escalate' ? (
-              <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+              <Lightbulb className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             ) : (
-              <Target className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" />
+              <Target className="w-3.5 h-3.5 text-[var(--tm-studio)] shrink-0 mt-0.5" />
             )}
             <div className="flex-1 min-w-0">
-              <div className="font-semibold leading-snug">{feedback.title}</div>
-              <p className="mt-0.5 text-[10px] leading-relaxed opacity-90">
+              <div className="font-medium leading-snug">{feedback.title}</div>
+              <p className="mt-0.5 text-[10px] leading-relaxed tm-muted">
                 {feedback.message}
               </p>
             </div>
@@ -435,7 +432,7 @@ export function TraceEvaluationHud() {
               type="button"
               aria-label="关闭自适应反馈"
               onClick={dismissAdaptiveFeedback}
-              className="p-0.5 rounded opacity-60 hover:opacity-100"
+              className="p-0.5 rounded opacity-55 hover:opacity-100 transition-opacity"
             >
               <X className="w-3 h-3" />
             </button>

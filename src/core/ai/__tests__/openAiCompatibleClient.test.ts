@@ -206,8 +206,7 @@ describe('analyzeCanvasWithOpenAiCompatible', () => {
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_BALANCE', status: 402 });
   });
 
-  it('injects telemetry digest into both OpenAI vision system prompt and DeepSeek text fallback prompts', () => {
-    const digest = '认知摩擦摘要：高频涂改热区 C4(擦除3次)、运笔抖动段 E6';
+  it('requests traceAnchors and injects landmark & Socratic instructions into DeepSeek text and OpenAI vision prompts', () => {
     const textBody = buildOpenAiCompatibleRequestBody({
       summary: {
         width: 1000,
@@ -224,12 +223,14 @@ describe('analyzeCanvasWithOpenAiCompatible', () => {
       },
       mode: 'stem-solver',
       model: 'deepseek-chat',
-      telemetryDigest: digest,
+      guidanceMode: 'socratic',
+      strokeAnchorContext: 'Occupied Cells: C4, Center=(240,330)',
     });
     const textMsgs = textBody.messages as Array<{ role: string; content: string }>;
-    expect(textMsgs[0]?.content).toContain('PROCESS TELEMETRY CONTEXT');
-    expect(textMsgs[0]?.content).toContain(digest);
-    expect(textMsgs[1]?.content).toContain(digest);
+    expect(textMsgs[0]?.content).toContain('SOCRATIC 3-TIER SCAFFOLDING PROTOCOL');
+    expect(textMsgs[0]?.content).toContain('Occupied Cells: C4, Center=(240,330)');
+    expect(textMsgs[1]?.content).toContain('traceAnchors');
+    expect(textMsgs[0]?.content).not.toContain('PROCESS TELEMETRY CONTEXT');
 
     const visionBody = buildOpenAiCompatibleRequestBody({
       snapshot: {
@@ -244,10 +245,56 @@ describe('analyzeCanvasWithOpenAiCompatible', () => {
       supportsVision: true,
       mode: 'art-redline',
       model: 'gpt-4o',
-      telemetryDigest: digest,
+      guidanceMode: 'socratic',
     });
     const visionSys = (visionBody.messages as Array<{ content: string }>)[0]!.content;
-    expect(visionSys).toContain('PROCESS TELEMETRY CONTEXT');
-    expect(visionSys).toContain(digest);
+    expect(visionSys).toContain('traceAnchors');
+    expect(visionSys).toContain('SOCRATIC 3-TIER SCAFFOLDING PROTOCOL');
+  });
+
+  it('includes multi-turn follow-up seed and prior history messages for both Vision and DeepSeek text requests', () => {
+    const followUp = {
+      previousDiagnosis: '前序结论：$AH = 6$',
+      anchorsSummary: '- ① 垂足 H [坐标 (640,520)]',
+      history: [
+        { id: 'u1', role: 'user' as const, text: '这步依据什么定理？', createdAt: 10 },
+        { id: 'a1', role: 'assistant' as const, text: '等腰直角三角形斜边比为 $\\sqrt{2}$。', createdAt: 11 },
+      ],
+      question: '换一种辅助线怎么作？',
+    };
+
+    const textBody = buildOpenAiCompatibleRequestBody({
+      summary: createSampleSummary(),
+      mode: 'stem-solver',
+      model: 'deepseek-chat',
+      followUpContext: followUp,
+    });
+    const textMsgs = textBody.messages as Array<{ role: string; content: string }>;
+    expect(textMsgs[0]?.content).toContain('MULTI-TURN FOLLOW-UP MODE');
+    expect(textMsgs.some((m) => m.role === 'assistant' && m.content.includes('$AH = 6$'))).toBe(
+      true,
+    );
+    expect(textMsgs[textMsgs.length - 1]?.role).toBe('user');
+    expect(textMsgs[textMsgs.length - 1]?.content).toContain('换一种辅助线怎么作？');
+
+    const visionBody = buildOpenAiCompatibleRequestBody({
+      snapshot: {
+        base64Data: 'AQID',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,AQID',
+        width: 1000,
+        height: 800,
+        cols: 10,
+        rows: 10,
+      },
+      supportsVision: true,
+      mode: 'stem-solver',
+      model: 'gpt-4o',
+      followUpContext: followUp,
+    });
+    const visionMsgs = visionBody.messages as Array<{ role: string; content: unknown }>;
+    expect(visionMsgs.length).toBeGreaterThanOrEqual(5);
+    const lastVisionParts = visionMsgs[visionMsgs.length - 1]?.content as Array<{ text?: string }>;
+    expect(lastVisionParts[0]?.text).toContain('换一种辅助线怎么作？');
   });
 });

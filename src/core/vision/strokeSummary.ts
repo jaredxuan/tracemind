@@ -387,6 +387,13 @@ export function buildStrokeGeometrySummary(
       );
       continue;
     }
+    if (rawStroke?.shape) {
+      const sh = rawStroke.shape;
+      lines.push(
+        `- #${d.index} [shape ${sh.kind}, x=${Math.round(sh.x)}, y=${Math.round(sh.y)}, w=${Math.round(sh.width)}, h=${Math.round(sh.height)}, cells ${d.gridStartCell}..${d.gridEndCell}]`,
+      );
+      continue;
+    }
     const vertexStr = d.vertices.map((v) => `(${v.x},${v.y})`).join(' -> ');
     lines.push(
       `- #${d.index} [${d.tool}, ${d.shape}, len=${d.lengthPx}px, angle=${d.angleDeg}deg, cells ${d.gridStartCell}..${d.gridEndCell}, bbox=[${d.bbox.minX},${d.bbox.minY},${d.bbox.maxX},${d.bbox.maxY}]]: ${vertexStr}`,
@@ -419,4 +426,58 @@ export function buildStrokeGeometrySummary(
     userPrompt,
     promptText: lines.join('\n'),
   };
+}
+
+/**
+ * Computes concise Page Space landmark anchors (ink bounding box, centroid, key vertices/text)
+ * appended to VLM vision prompts so generated SVG trace coordinates align more accurately.
+ */
+export function computeCanvasAnchorContext(
+  strokes: readonly Stroke[],
+  width: number,
+  height: number,
+  referenceImages?: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number }[],
+): string {
+  const parts: string[] = [];
+
+  if (referenceImages && referenceImages.length > 0) {
+    referenceImages.slice(0, 3).forEach((img, idx) => {
+      const ix1 = Math.round(img.x);
+      const iy1 = Math.round(img.y);
+      const ix2 = Math.round(img.x + img.width);
+      const iy2 = Math.round(img.y + img.height);
+      const tl = mapPointToGridCell(ix1, iy1, width, height);
+      const br = mapPointToGridCell(Math.max(ix1, ix2 - 1), Math.max(iy1, iy2 - 1), width, height);
+      parts.push(`Imported Image #${idx + 1} Bounds: x=${ix1}..${ix2}, y=${iy1}..${iy2} (${tl}-${br})`);
+    });
+  }
+
+  if (strokes.length === 0) {
+    return parts.join(' | ');
+  }
+  const summary = buildStrokeGeometrySummary({
+    strokes,
+    width,
+    height,
+  });
+  if (!summary.overallBounds) {
+    return parts.join(' | ');
+  }
+  const { minX, minY, maxX, maxY } = summary.overallBounds;
+  const cx = Math.round((minX + maxX) / 2);
+  const cy = Math.round((minY + maxY) / 2);
+  parts.push(
+    `Ink Bounding Box: x=${Math.round(minX)}..${Math.round(maxX)}, y=${Math.round(minY)}..${Math.round(maxY)}, Center=(${cx},${cy})`,
+  );
+  if (summary.occupiedCells.length > 0) {
+    parts.push(`Occupied Cells: ${summary.occupiedCells.slice(0, 14).join(',')}`);
+  }
+  if (summary.junctions.length > 0) {
+    const jStr = summary.junctions
+      .slice(0, 4)
+      .map((j) => `(${j.point.x},${j.point.y}@${j.gridCell})`)
+      .join(' ');
+    parts.push(`Key Junctions: ${jStr}`);
+  }
+  return parts.join(' | ');
 }

@@ -1,4 +1,9 @@
-import type { Point } from './types.ts';
+import {
+  DEFAULT_CANONICAL_PAGE_HEIGHT,
+  DEFAULT_CANONICAL_PAGE_WIDTH,
+  type PageDocument,
+  type Point,
+} from './types.ts';
 
 export const MIN_VIEWPORT_SCALE = 0.5;
 export const MAX_VIEWPORT_SCALE = 3.0;
@@ -13,6 +18,69 @@ export interface ViewportState {
 
 export interface ViewportBoundsOptions {
   readonly panMargin?: number;
+}
+
+/**
+ * Resolves canonical fixed paper dimensions for a page, falling back gracefully for
+ * legacy pages stored prior to canonical Page Space decoupling.
+ */
+export function resolvePageDimensions(
+  page: Pick<PageDocument, 'pageWidth' | 'pageHeight'> | undefined | null,
+  fallbackViewport?: { readonly width: number; readonly height: number },
+): { readonly pageWidth: number; readonly pageHeight: number } {
+  if (
+    page &&
+    typeof page.pageWidth === 'number' &&
+    Number.isFinite(page.pageWidth) &&
+    page.pageWidth >= 320 &&
+    typeof page.pageHeight === 'number' &&
+    Number.isFinite(page.pageHeight) &&
+    page.pageHeight >= 320
+  ) {
+    return {
+      pageWidth: Math.round(page.pageWidth),
+      pageHeight: Math.round(page.pageHeight),
+    };
+  }
+  if (
+    fallbackViewport &&
+    Number.isFinite(fallbackViewport.width) &&
+    fallbackViewport.width >= 320 &&
+    Number.isFinite(fallbackViewport.height) &&
+    fallbackViewport.height >= 320
+  ) {
+    return {
+      pageWidth: Math.round(fallbackViewport.width),
+      pageHeight: Math.round(fallbackViewport.height),
+    };
+  }
+  return {
+    pageWidth: DEFAULT_CANONICAL_PAGE_WIDTH,
+    pageHeight: DEFAULT_CANONICAL_PAGE_HEIGHT,
+  };
+}
+
+/**
+ * Computes initial bounded fit-to-screen viewport for a canonical paper sheet inside
+ * arbitrary browser window dimensions while preserving native 1:1 scale when space allows.
+ */
+export function computeFitPageViewport(
+  pageWidth: number,
+  pageHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): ViewportState {
+  const safePageW = Math.max(1, pageWidth);
+  const safePageH = Math.max(1, pageHeight);
+  const safeViewW = Math.max(1, viewportWidth);
+  const safeViewH = Math.max(1, viewportHeight);
+  const rawFitScale = Math.min(1.0, safeViewW / safePageW, safeViewH / safePageH);
+  const scale = clampZoomScale(rawFitScale);
+  return {
+    scale,
+    offsetX: (safeViewW - safePageW * scale) / 2,
+    offsetY: (safeViewH - safePageH * scale) / 2,
+  };
 }
 
 export function clampZoomScale(scale: number): number {
@@ -40,13 +108,7 @@ export function createDefaultViewport(
     viewportWidth !== undefined &&
     viewportHeight !== undefined
   ) {
-    return clampViewport(
-      { scale: DEFAULT_VIEWPORT_SCALE, offsetX: 0, offsetY: 0 },
-      pageWidth,
-      pageHeight,
-      viewportWidth,
-      viewportHeight,
-    );
+    return computeFitPageViewport(pageWidth, pageHeight, viewportWidth, viewportHeight);
   }
   return {
     scale: DEFAULT_VIEWPORT_SCALE,

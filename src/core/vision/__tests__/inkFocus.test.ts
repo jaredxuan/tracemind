@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Point } from '../../canvas/types.ts';
-import type { CognitiveProcessSnapshot } from '../../telemetry/processTracker.ts';
 import {
   analyzeInkFocusLasso,
   buildInkFocusPrompt,
   computeFocusPopoverPosition,
   computeLassoBoundingBox,
   computeLassoPathLength,
-  extractLocalTelemetryDigest,
   mapBoundsToGridCells,
 } from '../inkFocus.ts';
 
@@ -108,55 +106,22 @@ describe('Ink-as-Prompt Focus Lasso (inkFocus.ts)', () => {
     ).toBeNull();
   });
 
-  it('extracts strictly scoped 4D cognitive friction subset for the circled cells only', () => {
+  it('captures valid lasso selection over D4-E5 and maps grid cell coverage cleanly', () => {
     const now = 50_000;
-    const globalSnapshot: CognitiveProcessSnapshot = {
-      frictionEvents: [
-        { cell: 'D4', kind: 'erase', timestamp: now - 4000 },
-        { cell: 'D4', kind: 'erase', timestamp: now - 2000 },
-        // Outside selection in corner H8
-        { cell: 'H8', kind: 'erase', timestamp: now - 3000 },
-        { cell: 'H8', kind: 'undo', timestamp: now - 1000 },
-      ],
-      pauseEvents: [
-        { cell: 'E4', durationMs: 4200, timestamp: now - 2500 },
-        { cell: 'A1', durationMs: 5800, timestamp: now - 1500 },
-      ],
-      kinematicAnomalies: [
-        { cell: 'D5', reason: 'speed-jitter', severity: 0.78, timestamp: now - 1200 },
-        { cell: 'J10', reason: 'pressure-spike', severity: 0.9, timestamp: now - 800 },
-      ],
-      recentFocusHistory: [
-        { cells: ['H8'], kind: 'erase', timestamp: now - 3000 },
-        { cells: ['D4', 'E4'], kind: 'stroke', timestamp: now - 2000 },
-      ],
-      lastStrokeEndedAt: now - 800,
-    };
-
-    // Valid oval centered over D4–E5
     const lassoPts = makeCirclePoints(520, 310, 95, 70);
     expect(computeLassoPathLength(lassoPts)).toBeGreaterThan(200);
 
     const selection = analyzeInkFocusLasso(lassoPts, {
       canvasWidth: 1280,
       canvasHeight: 720,
-      telemetrySnapshot: globalSnapshot,
-      telemetryOptions: { now },
+      now,
     });
 
     expect(selection).not.toBeNull();
     expect(selection!.coveredCells).toContain('D4');
-    expect(selection!.localTelemetry.hasAnomaly).toBe(true);
-    expect(selection!.localTelemetryDigest).toContain('D4');
-    expect(selection!.localTelemetryDigest).toContain('E4');
-    expect(selection!.localTelemetryDigest).not.toContain('H8');
-    expect(selection!.localTelemetryDigest).not.toContain('A1');
-    expect(selection!.localTelemetryDigest).not.toContain('J10');
-
-    // Selecting clean empty region yields empty local digest
-    const emptyDigest = extractLocalTelemetryDigest(globalSnapshot, ['B2', 'B3'], { now });
-    expect(emptyDigest.hasAnomaly).toBe(false);
-    expect(emptyDigest.promptDigest).toBe('');
+    expect(selection!.coveredCells).toContain('E4');
+    expect(selection!.gridRangeLabel).toBe('D4–E6');
+    expect(selection!.createdAt).toBe(now);
   });
 
   it('builds distinct Socratic vs direct zero-typing prompts and keeps popover inside viewport edges', () => {
@@ -164,12 +129,10 @@ describe('Ink-as-Prompt Focus Lasso (inkFocus.ts)', () => {
       gridRangeLabel: 'C3–F6',
       bounds: { minX: 260, minY: 160, maxX: 700, maxY: 420 },
       guidanceMode: 'socratic',
-      localTelemetryDigest: '认知摩擦摘要：高频涂改热区 D4(擦除2次)',
     });
     expect(socraticPrompt).toContain('苏格拉底启发');
     expect(socraticPrompt).toContain('Tier 1 -> Tier 2 -> Tier 3');
     expect(socraticPrompt).toContain('C3–F6');
-    expect(socraticPrompt).toContain('D4(擦除2次)');
 
     const directPrompt = buildInkFocusPrompt({
       gridRangeLabel: 'C3–F6',

@@ -62,7 +62,7 @@ describe('canvasExport utilities', () => {
     expect(sanitizeExportFileName('   ', 'fallback-note')).toBe('fallback-note');
   });
 
-  it('exports SVG with paper background pattern, stroke paths, text annotations, and AI overlay', () => {
+  it('exports SVG with paper background pattern, stroke paths, text annotations, and AI anchors/overlay', () => {
     const svg = exportPageToSvgString({
       width: 1000,
       height: 800,
@@ -73,6 +73,19 @@ describe('canvasExport utilities', () => {
       title: '几何测试',
       aiOverlay: {
         defaultColor: '#06b6d4',
+        vectorOffset: { dx: 12, dy: -8 },
+        traceAnchors: [
+          {
+            id: 'a1',
+            number: 1,
+            x: 220,
+            y: 160,
+            radius: 36,
+            title: '辅助线锚点',
+            detail: '观察中点连线',
+            stepIndex: 0,
+          },
+        ],
         tracePaths: [{ id: 't1', d: 'M 100 120 L 320 200', stepLabel: '连线' }],
         traceLabels: [
           {
@@ -94,6 +107,10 @@ describe('canvasExport utilities', () => {
     expect(svg).toContain('直角 90°');
     expect(svg).toContain('M 100 120 L 320 200');
     expect(svg).toContain('辅助线');
+    expect(svg).toContain('id="tracemind-ai-anchors"');
+    expect(svg).toContain('data-anchor-number="1"');
+    expect(svg).toContain('辅助线锚点');
+    expect(svg).toContain('translate(12.0 -8.0)');
   });
 
   it('exports transparent SVG cleanly when includeBackground is false', () => {

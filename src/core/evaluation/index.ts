@@ -14,12 +14,12 @@ export {
   type TraceScoreResult,
 } from './traceScorer.ts';
 
+export { createHeadlessSvgGeometry } from './headlessSvgGeometry.ts';
+
 export {
   computeStrokeDirectionAlignment,
-  createHeadlessSvgGeometry,
   createInitialAdaptiveState,
   escalateAdaptiveTier,
-  evaluateAdaptiveFrictionChange,
   evaluateAdaptiveStrokeStep,
   extractReferenceSliceForDeviation,
   mapTracePathsToGridCells,

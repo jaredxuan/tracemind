@@ -9,6 +9,7 @@ export {
   GeminiApiError,
   OPENAI_COMPATIBLE_PRESETS,
   type AiErrorCode,
+  type AiFollowUpContext,
   type AiProtocol,
   type AiProviderDescriptor,
   type AiProviderId,
@@ -20,9 +21,28 @@ export {
   type GuidanceMode,
   type OpenAiCompatiblePreset,
   type SocraticTier,
+  type TraceAnchorItem,
+  type TraceFollowUpTurn,
   type TraceLabelItem,
   type TracePathStep,
 } from './types.ts';
+
+export {
+  DEFAULT_MAX_FOLLOW_UP_ROUNDS,
+  buildFollowUpContextPayload,
+  buildFollowUpInstructionAddendum,
+  buildNormalizedConversationHistory,
+  formatAnchorsDigest,
+  formatCircledStepNumber,
+  formatFollowUpContextSeedMessage,
+  trimFollowUpHistory,
+  type NormalizedChatMessage,
+} from './followUpContext.ts';
+
+export {
+  resolveScanAnchors,
+  synthesizeAnchorsFromTrace,
+} from './anchorSynthesis.ts';
 
 export {
   BUILTIN_PROVIDERS,
@@ -34,6 +54,7 @@ export {
 
 export {
   AI_CUSTOM_PROVIDERS_STORAGE_KEY,
+  AI_KEY_REMEMBER_STORAGE_KEY,
   AI_PROVIDER_PROFILES_STORAGE_KEY,
   AI_PROVIDER_STORAGE_KEY,
   DEEPSEEK_API_KEY_STORAGE_KEY,
@@ -42,15 +63,18 @@ export {
   DEEPSEEK_VISION_STORAGE_KEY,
   GEMINI_API_KEY_STORAGE_KEY,
   GEMINI_MODEL_STORAGE_KEY,
+  clearAllStoredCredentials,
   clearStoredApiKey,
   deleteCustomProvider,
   isOfficialDeepSeekEndpoint,
   isOfficialGeminiEndpoint,
   isOfficialProviderEndpoint,
+  isPrivateOrLocalHost,
   listAllProviders,
   loadActiveProvider,
   loadCustomProviders,
   loadProviderConfig,
+  loadRememberApiKeysPref,
   loadStoredApiKey,
   loadStoredDeepSeekEndpoint,
   loadStoredDeepSeekVision,
@@ -61,6 +85,7 @@ export {
   saveActiveProvider,
   saveCustomProviders,
   saveProviderFullConfig,
+  saveRememberApiKeysPref,
   saveStoredApiKey,
   saveStoredDeepSeekEndpoint,
   saveStoredDeepSeekVision,
@@ -83,6 +108,8 @@ export {
   mapHttpFailureToAiError,
   parseStructuredScanJson,
   stripJsonCodeFence,
+  type ContentBounds,
+  type ParseStructuredScanOptions,
 } from './responseParser.ts';
 
 export { buildUnifiedScanInstruction, type UnifiedPromptParams } from './prompts.ts';

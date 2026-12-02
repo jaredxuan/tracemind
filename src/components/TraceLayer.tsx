@@ -2,11 +2,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   ANALYSIS_MODE_META,
   clampTraceLabelCoordinates,
+  resolveScanAnchors,
 } from '../core/ai/index.ts';
 import { resolveStrokeDisplayColor } from '../core/canvas/index.ts';
 import { selectTraceForTier } from '../core/evaluation/index.ts';
+import { resolveActivePageSize } from '../store/canvasStoreHelpers.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
+import { TraceAnchorPinsOverlay } from './TraceAnchorPinsOverlay.tsx';
+import { TraceMagnifierLoupe } from './TraceMagnifierLoupe.tsx';
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -22,11 +26,25 @@ function measureSvgPathLength(pathEl: SVGPathElement | null): number {
   }
 }
 
+/**
+ * Computes Micro-Drill 0.5x slow-motion sweep duration scaled relative to `tracePlaybackSpeed`.
+ */
+export function computeMicroDrillSweepDurationMs(
+  pathLengthPx: number,
+  playbackSpeed: number,
+): number {
+  const safeSpeed = playbackSpeed > 0 && Number.isFinite(playbackSpeed) ? playbackSpeed : 1;
+  const normalStepMs = Math.max(250, Math.min(2500, Math.max(1, pathLengthPx) * 2.8)) / safeSpeed;
+  return Math.round(normalStepMs / 0.5);
+}
+
 export function TraceLayer() {
+  const pages = useCanvasStore((s) => s.pages);
   const activePageId = useCanvasStore((s) => s.activePageId);
   const theme = useCanvasStore((s) => s.theme);
   const viewportSize = useCanvasStore((s) => s.viewportSize);
   const viewport = useCanvasStore((s) => s.viewport);
+  const { pageWidth, pageHeight } = resolveActivePageSize(pages, activePageId, viewportSize);
 
   const sessionsByPage = useAiTraceStore((s) => s.sessionsByPage);
   const traceVisible = useAiTraceStore((s) => s.traceVisible);
@@ -35,34 +53,47 @@ export function TraceLayer() {
   const isPlaying = useAiTraceStore((s) => s.isPlaying);
   const currentStepIndex = useAiTraceStore((s) => s.currentStepIndex);
   const playbackRevision = useAiTraceStore((s) => s.playbackRevision);
+  const hoveredStepIndex = useAiTraceStore((s) => s.hoveredStepIndex);
+  const pinnedStepIndex = useAiTraceStore((s) => s.pinnedStepIndex);
+  const vectorOverlayVisible = useAiTraceStore((s) => s.vectorOverlayVisible);
+  const magnifierEnabled = useAiTraceStore((s) => s.magnifierEnabled);
   const practiceModeEnabled = useAiTraceStore((s) => s.practiceModeEnabled);
   const highlightDeviations = useAiTraceStore((s) => s.highlightDeviations);
   const evaluationResult = useAiTraceStore((s) => s.evaluationResult);
   const adaptiveState = useAiTraceStore((s) => s.adaptiveState);
+
   const advanceStep = useAiTraceStore((s) => s.advanceStep);
+  const setHoveredStepIndex = useAiTraceStore((s) => s.setHoveredStepIndex);
+  const setPinnedStepIndex = useAiTraceStore((s) => s.setPinnedStepIndex);
+  const jumpToStep = useAiTraceStore((s) => s.jumpToStep);
+  const setAnchorOffset = useAiTraceStore((s) => s.setAnchorOffset);
+  const setVectorLayerOffset = useAiTraceStore((s) => s.setVectorLayerOffset);
 
   const session = sessionsByPage[activePageId];
+  const allAnchors = useMemo(() => {
+    if (!session) return [];
+    const defaultCol = ANALYSIS_MODE_META[session.result.mode].defaultStrokeColor;
+    return resolveScanAnchors(session.result, defaultCol);
+  }, [session]);
+
   const displaySlice = useMemo(() => {
-    if (!session) {
-      return null;
-    }
+    if (!session) return null;
     return selectTraceForTier(
       session.result.tracePaths,
       session.result.traceLabels,
       adaptiveState.unlockedTier,
       adaptiveState.guidanceMode,
+      allAnchors,
     );
-  }, [session, adaptiveState.unlockedTier, adaptiveState.guidanceMode]);
+  }, [session, adaptiveState.unlockedTier, adaptiveState.guidanceMode, allAnchors]);
 
-  const tracePaths = useMemo(
-    () => displaySlice?.visiblePaths ?? [],
-    [displaySlice],
-  );
-  const traceLabels = useMemo(
-    () => displaySlice?.visibleLabels ?? [],
-    [displaySlice],
-  );
+  const traceAnchors = useMemo(() => displaySlice?.visibleAnchors ?? [], [displaySlice]);
+  const tracePaths = useMemo(() => displaySlice?.visiblePaths ?? [], [displaySlice]);
+  const traceLabels = useMemo(() => displaySlice?.visibleLabels ?? [], [displaySlice]);
   const totalSteps = displaySlice?.visibleStepCount ?? 0;
+
+  const anchorOffsets = session?.anchorOffsets;
+  const vectorOffset = session?.vectorLayerOffset ?? { dx: 0, dy: 0 };
 
   const pathRefs = useRef<Array<SVGPathElement | null>>([]);
   const pathLengthsRef = useRef<number[]>([]);
@@ -74,7 +105,14 @@ export function TraceLayer() {
   const lastStepRef = useRef<number>(currentStepIndex);
   const lastPageIdRef = useRef<string>(activePageId);
 
-  // Re-measure path lengths whenever a new scan session arrives
+  const vectorDragRef = useRef<{
+    readonly pointerId: number;
+    readonly startClientX: number;
+    readonly startClientY: number;
+    readonly baseDx: number;
+    readonly baseDy: number;
+  } | null>(null);
+
   useLayoutEffect(() => {
     if (!session) {
       pathLengthsRef.current = [];
@@ -85,7 +123,6 @@ export function TraceLayer() {
     );
   }, [session, tracePaths]);
 
-  // Synchronize static stroke-dasharray / stroke-dashoffset and run rAF drawing playback
   useEffect(() => {
     if (
       lastPageIdRef.current !== activePageId ||
@@ -98,7 +135,7 @@ export function TraceLayer() {
       lastStepRef.current = currentStepIndex;
     }
 
-    if (!session || !traceVisible || totalSteps === 0) {
+    if (!session || !traceVisible || !vectorOverlayVisible || totalSteps === 0) {
       return;
     }
 
@@ -134,7 +171,9 @@ export function TraceLayer() {
     };
 
     if (!isPlaying || currentStepIndex >= totalSteps) {
-      applyStaticOffsets(pausedProgressRef.current);
+      // Preserve partial stroke progress if paused mid-animation; when jumping steps while paused, show the active step in full.
+      const staticProgress = pausedProgressRef.current > 0 ? pausedProgressRef.current : 1;
+      applyStaticOffsets(staticProgress);
       hideTip();
       return;
     }
@@ -145,7 +184,6 @@ export function TraceLayer() {
       currentStepIndex < pathCount ? pathRefs.current[currentStepIndex] : null;
     const activeLen = lengths[currentStepIndex] ?? 200;
 
-    // Label-only step (no accompanying SVG path at this stepIndex): reveal smoothly and advance
     if (!activeEl) {
       hideTip();
       const labelDelayMs = Math.round(450 / tracePlaybackSpeed);
@@ -222,6 +260,7 @@ export function TraceLayer() {
     tracePaths,
     tracePlaybackSpeed,
     traceVisible,
+    vectorOverlayVisible,
   ]);
 
   const deviatedSegments = evaluationResult?.deviatedSegments ?? [];
@@ -232,7 +271,6 @@ export function TraceLayer() {
     practiceModeEnabled && adaptiveState.microDrillActive && microDrillPathD,
   );
 
-  // 0.5x slow looping rAF animation dedicated to the localized deviated slice (Micro-Drill)
   useEffect(() => {
     const drillEl = microDrillPathRef.current;
     const tipEl = microDrillTipRef.current;
@@ -242,7 +280,7 @@ export function TraceLayer() {
     }
 
     const totalLen = measureSvgPathLength(drillEl);
-    const sweepDurationMs = Math.max(1000, Math.min(3600, totalLen * 6.5));
+    const sweepDurationMs = computeMicroDrillSweepDurationMs(totalLen, tracePlaybackSpeed);
     const cyclePauseMs = 380;
     const totalCycleMs = sweepDurationMs + cyclePauseMs;
     let startTs: number | null = null;
@@ -251,9 +289,7 @@ export function TraceLayer() {
 
     const frame = (ts: number) => {
       if (cancelled) return;
-      if (startTs === null) {
-        startTs = ts;
-      }
+      if (startTs === null) startTs = ts;
       const elapsed = (ts - startTs) % totalCycleMs;
       const rawProgress = Math.min(1, elapsed / sweepDurationMs);
       const eased = easeInOutCubic(rawProgress);
@@ -278,11 +314,9 @@ export function TraceLayer() {
     rafId = window.requestAnimationFrame(frame);
     return () => {
       cancelled = true;
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [showMicroDrill, microDrillPathD]);
+  }, [showMicroDrill, microDrillPathD, tracePlaybackSpeed]);
 
   if (!session || totalSteps === 0 || (!traceVisible && !showDeviations && !showMicroDrill)) {
     return null;
@@ -302,25 +336,29 @@ export function TraceLayer() {
           ? '#22d3ee'
           : ANALYSIS_MODE_META['stem-solver'].defaultStrokeColor;
 
-  const haloStrokeColor = theme === 'dark' ? '#0f1117' : '#fafaf9';
-
+  const haloStrokeColor = theme === 'dark' ? '#1e2126' : '#f9f5ec';
   const svgWidth = Math.max(1, viewportSize.width);
   const svgHeight = Math.max(1, viewportSize.height);
+  const activeStepHighlight = hoveredStepIndex ?? pinnedStepIndex;
+  const activeFocusAnchor =
+    activeStepHighlight !== null
+      ? traceAnchors.find((a) => a.stepIndex === activeStepHighlight) ?? null
+      : null;
 
   return (
     <div
       data-testid="trace-layer"
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 w-full h-full z-10 overflow-hidden"
+      className="pointer-events-none fixed inset-0 w-full h-full z-10 overflow-hidden"
     >
+      {/* Draggable Precision Vector Layer & Evaluation Paths */}
       <svg
         data-testid="trace-layer-svg"
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-        className="w-full h-full"
+        className="w-full h-full pointer-events-none"
       >
         <defs>
           <clipPath id="tracemind-trace-page-clip">
-            <rect x={0} y={0} width={svgWidth} height={svgHeight} />
+            <rect x={0} y={0} width={pageWidth} height={pageHeight} />
           </clipPath>
         </defs>
         <g
@@ -328,45 +366,105 @@ export function TraceLayer() {
           transform={`translate(${viewport.offsetX} ${viewport.offsetY}) scale(${viewport.scale})`}
         >
           <g clipPath="url(#tracemind-trace-page-clip)">
-            {traceVisible && (
-              <g style={{ opacity: traceOpacity / 100 }} className="transition-opacity duration-150">
+            {traceVisible && vectorOverlayVisible && (
+              <g
+                data-testid="trace-vector-layer"
+                transform={`translate(${vectorOffset.dx} ${vectorOffset.dy})`}
+                style={{ opacity: traceOpacity / 100 }}
+                className="transition-opacity duration-150"
+              >
                 {tracePaths.map((step, index) => {
-                  const isActive = index === currentStepIndex && isPlaying;
+                  const isStepHighlighted = activeStepHighlight === index;
+                  const isDimmed = activeStepHighlight !== null && !isStepHighlighted;
                   const isPending = index > currentStepIndex;
                   const color = step.color
                     ? resolveStrokeDisplayColor(step.color, theme)
                     : defaultStrokeColor;
 
                   return (
-                    <path
-                      key={step.id}
-                      ref={(el) => {
-                        pathRefs.current[index] = el;
-                      }}
-                      data-testid={`trace-path-${index}`}
-                      d={step.d}
-                      fill="none"
-                      stroke={color}
-                      strokeWidth={isActive ? 3.5 : 2.75}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      style={{
-                        opacity: isPending ? 0 : 1,
-                        filter: isActive ? `drop-shadow(0 0 4px ${color})` : undefined,
-                      }}
-                    />
+                    <g key={step.id}>
+                      <path
+                        ref={(el) => {
+                          pathRefs.current[index] = el;
+                        }}
+                        data-testid={`trace-path-${index}`}
+                        d={step.d}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={isStepHighlighted ? 3.8 : 2.4}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        style={{
+                          opacity: isPending ? 0 : isDimmed ? 0.25 : 0.9,
+                          filter: isStepHighlighted ? `drop-shadow(0 0 5px ${color})` : undefined,
+                          transition: 'opacity 160ms ease, stroke-width 160ms ease',
+                        }}
+                      />
+                      {/* Transparent wide grab rail for manual alignment dragging */}
+                      {!isPending && (
+                        <path
+                          data-testid={`trace-vector-drag-${index}`}
+                          d={step.d}
+                          fill="none"
+                          stroke="transparent"
+                          strokeWidth={18}
+                          strokeLinecap="round"
+                          className="pointer-events-auto cursor-grab active:cursor-grabbing"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            vectorDragRef.current = {
+                              pointerId: e.pointerId,
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              baseDx: vectorOffset.dx,
+                              baseDy: vectorOffset.dy,
+                            };
+                            try {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            } catch {
+                              // Ignore
+                            }
+                          }}
+                          onPointerMove={(e) => {
+                            const drag = vectorDragRef.current;
+                            if (!drag || drag.pointerId !== e.pointerId) return;
+                            e.stopPropagation();
+                            const dx =
+                              drag.baseDx +
+                              (e.clientX - drag.startClientX) / Math.max(0.1, viewport.scale);
+                            const dy =
+                              drag.baseDy +
+                              (e.clientY - drag.startClientY) / Math.max(0.1, viewport.scale);
+                            setVectorLayerOffset(dx, dy);
+                          }}
+                          onPointerUp={(e) => {
+                            if (vectorDragRef.current?.pointerId === e.pointerId) {
+                              vectorDragRef.current = null;
+                              e.stopPropagation();
+                            }
+                          }}
+                          onPointerCancel={(e) => {
+                            if (vectorDragRef.current?.pointerId === e.pointerId) {
+                              vectorDragRef.current = null;
+                            }
+                          }}
+                        />
+                      )}
+                    </g>
                   );
                 })}
 
-                {/* Handwritten / Note-style Text Labels */}
                 {traceLabels.map((label, index) => {
                   const isRevealed = label.stepIndex <= currentStepIndex;
+                  const isDimmed =
+                    activeStepHighlight !== null && activeStepHighlight !== label.stepIndex;
                   const resolvedColor = resolveStrokeDisplayColor(label.color, theme);
                   const clamped = clampTraceLabelCoordinates(
                     label.x,
                     label.y,
-                    svgWidth,
-                    svgHeight,
+                    pageWidth,
+                    pageHeight,
                   );
 
                   return (
@@ -384,14 +482,10 @@ export function TraceLayer() {
                       textAnchor="middle"
                       dominantBaseline="central"
                       style={{
-                        fontFamily:
-                          '"Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif',
+                        fontFamily: '"Inter", "PingFang SC", system-ui, sans-serif',
                         paintOrder: 'stroke',
-                        opacity: isRevealed ? 1 : 0,
-                        transform: isRevealed ? 'scale(1)' : 'scale(0.92)',
-                        transformBox: 'fill-box',
-                        transformOrigin: 'center',
-                        transition: 'opacity 260ms ease, transform 260ms ease',
+                        opacity: !isRevealed ? 0 : isDimmed ? 0.3 : 1,
+                        transition: 'opacity 200ms ease',
                       }}
                     >
                       {label.text}
@@ -473,6 +567,43 @@ export function TraceLayer() {
           </g>
         </g>
       </svg>
+
+      {/* Numbered Spatial Callout Anchors (① ② ③) + Region Spotlight Rings */}
+      {traceVisible && (
+        <TraceAnchorPinsOverlay
+          anchors={traceAnchors}
+          anchorOffsets={anchorOffsets}
+          activeStepHighlight={activeStepHighlight}
+          pinnedStepIndex={pinnedStepIndex}
+          viewport={viewport}
+          theme={theme}
+          defaultStrokeColor={defaultStrokeColor}
+          onHoverStep={setHoveredStepIndex}
+          onTogglePinStep={(stepIndex) => {
+            const nextPin = pinnedStepIndex === stepIndex ? null : stepIndex;
+            setPinnedStepIndex(nextPin);
+            jumpToStep(stepIndex, false);
+          }}
+          onAnchorOffsetChange={setAnchorOffset}
+        />
+      )}
+
+      {/* 2.2x Local Optical Magnifier Loupe for Focused Region */}
+      {traceVisible && magnifierEnabled && activeFocusAnchor && (
+        <TraceMagnifierLoupe
+          anchor={activeFocusAnchor}
+          anchorOffset={anchorOffsets?.[activeFocusAnchor.id]}
+          viewport={viewport}
+          viewportSize={viewportSize}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          theme={theme}
+          vectorPaths={tracePaths}
+          vectorOffset={vectorOffset}
+          vectorVisible={vectorOverlayVisible}
+          defaultColor={defaultStrokeColor}
+        />
+      )}
     </div>
   );
 }

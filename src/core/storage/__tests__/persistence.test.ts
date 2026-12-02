@@ -147,4 +147,95 @@ describe('WorkspaceRepository (IndexedDB)', () => {
     expect((await repo.loadPageStrokes('legacy-p1')).map((s) => s.id)).toEqual(['legacy-s1']);
     await repo.close();
   });
+
+  it('persists, reloads, and cleans up AI trace sessions with follow-up turns across DB restarts', async () => {
+    const fakeIdb = new IDBFactory();
+    const repo1 = new WorkspaceRepository(fakeIdb);
+    const init = await repo1.loadWorkspace();
+    const page1 = init.pages[0]!;
+    const page2 = createDefaultPage(1, '追问持久化页');
+    await repo1.savePage(page2);
+
+    await repo1.saveTraceSession({
+      pageId: page1.id,
+      snapshotWidth: 1280,
+      snapshotHeight: 720,
+      result: {
+        provider: 'gemini',
+        mode: 'stem-solver',
+        model: 'gemini-2.5-flash',
+        diagnosis: '保留公式 $AH = 6$ 与锚点信息',
+        traceAnchors: [
+          {
+            id: 'a1',
+            number: 1,
+            x: 320,
+            y: 260,
+            radius: 36,
+            title: '关键垂足 H',
+            detail: '过点 $A$ 向 $BC$ 引垂线。',
+            stepIndex: 0,
+            tier: 1,
+          },
+        ],
+        tracePaths: [],
+        traceLabels: [],
+      },
+      baselineStrokeIds: ['base-1'],
+      createdAt: 1000,
+      followUpHistory: [
+        {
+          id: 'u1',
+          role: 'user',
+          text: '为什么垂直？',
+          anchorNumber: 1,
+          createdAt: 1010,
+        },
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: '因为定义高线垂直底边 $BC$。',
+          anchorNumber: 1,
+          createdAt: 1011,
+        },
+      ],
+      updatedAt: 1011,
+    });
+
+    await repo1.saveTraceSession({
+      pageId: page2.id,
+      snapshotWidth: 1280,
+      snapshotHeight: 720,
+      result: {
+        provider: 'deepseek',
+        mode: 'qa-annotate',
+        model: 'deepseek-chat',
+        diagnosis: '第二页会话',
+        traceAnchors: [],
+        tracePaths: [],
+        traceLabels: [],
+      },
+      baselineStrokeIds: [],
+      createdAt: 2000,
+      updatedAt: 2000,
+    });
+    await repo1.close();
+
+    // Reload from same IndexedDB instance
+    const repo2 = new WorkspaceRepository(fakeIdb);
+    const reloaded = await repo2.loadWorkspace();
+    expect(reloaded.traceSessions).toHaveLength(2);
+    const p1Session = reloaded.traceSessions.find((s) => s.pageId === page1.id);
+    expect(p1Session?.result.diagnosis).toContain('$AH = 6$');
+    expect(p1Session?.result.traceAnchors).toHaveLength(1);
+    expect(p1Session?.followUpHistory).toHaveLength(2);
+
+    // Deleting a trace session or deleting a page removes persisted session cleanly
+    await repo2.deleteTraceSession(page1.id);
+    expect((await repo2.loadAllTraceSessions()).map((s) => s.pageId)).toEqual([page2.id]);
+
+    await repo2.deletePageAndStrokes(page2.id);
+    expect(await repo2.loadAllTraceSessions()).toEqual([]);
+    await repo2.close();
+  });
 });

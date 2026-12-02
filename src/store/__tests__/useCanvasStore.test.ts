@@ -2,7 +2,6 @@ import { IDBFactory } from 'fake-indexeddb';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 let useCanvasStore: typeof import('../useCanvasStore.ts').useCanvasStore;
-let useTelemetryStore: typeof import('../useTelemetryStore.ts').useTelemetryStore;
 
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'indexedDB', {
@@ -11,7 +10,6 @@ beforeAll(async () => {
     writable: true,
   });
   ({ useCanvasStore } = await import('../useCanvasStore.ts'));
-  ({ useTelemetryStore } = await import('../useTelemetryStore.ts'));
 });
 
 describe('useCanvasStore.duplicatePage', () => {
@@ -58,9 +56,11 @@ describe('useCanvasStore.duplicatePage', () => {
     expect(after.strokes).toHaveLength(1);
   });
 
-  it('manages bounded viewport zoom/pan and resets viewport to 100% when switching pages', async () => {
+  it('manages bounded viewport zoom/pan and fits canonical pages on switchPage', async () => {
     const store = useCanvasStore.getState();
     store.setViewportSize({ width: 1000, height: 800 });
+    store.setPagePaperSize(1000, 800);
+    store.resetViewport();
 
     store.zoomAtScreenPoint(2.0, 250, 200);
     expect(useCanvasStore.getState().viewport).toEqual({
@@ -77,9 +77,18 @@ describe('useCanvasStore.duplicatePage', () => {
       offsetY: 40,
     });
 
-    // Switch page -> auto resets viewport to 100% centered
+    // Switch back to page1 (still 1280x720) -> auto-fits cleanly inside 1000x800 viewport
     const page1Id = useCanvasStore.getState().pages[0]!.id;
+    const prevPageId = useCanvasStore.getState().activePageId;
     await store.switchPage(page1Id);
+    expect(useCanvasStore.getState().viewport).toEqual({
+      scale: 0.78125,
+      offsetX: 0,
+      offsetY: 118.75,
+    });
+
+    // Switch back to the 1000x800 page -> restores 1:1 exact fit
+    await store.switchPage(prevPageId);
     expect(useCanvasStore.getState().viewport).toEqual({
       scale: 1.0,
       offsetX: 0,
@@ -87,36 +96,73 @@ describe('useCanvasStore.duplicatePage', () => {
     });
   });
 
-  it('tracks undo/erase telemetry in memory and resets on clearCurrentPage and switchPage', async () => {
+  it('imports, transforms, duplicates, and removes screenshot reference images cleanly', async () => {
     const store = useCanvasStore.getState();
-    store.setViewportSize({ width: 1000, height: 1000 });
-    expect(useCanvasStore.getState().includeTelemetryDigest).toBe(true);
-    expect(useTelemetryStore.getState().showFrictionHeatmap).toBe(false);
+    store.setViewportSize({ width: 1280, height: 720 });
+    await store.createPage({ title: 'Screenshot Page', pageWidth: 1280, pageHeight: 720 });
 
-    // Draw & Undo twice in C4 (250, 350) -> triggers high-friction undo hotzone
-    store.commitStroke([
-      { x: 240, y: 340, pressure: 0.5, t: 0 },
-      { x: 260, y: 360, pressure: 0.5, t: 20 },
-    ]);
-    store.undo();
+    const pageId = useCanvasStore.getState().activePageId;
+    const imported = store.importPageImage({
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      naturalWidth: 1600,
+      naturalHeight: 900,
+      name: 'geometry-problem.png',
+    });
 
-    store.commitStroke([
-      { x: 245, y: 345, pressure: 0.5, t: 0 },
-      { x: 265, y: 365, pressure: 0.5, t: 20 },
-    ]);
-    store.undo();
+    expect(imported).not.toBeNull();
+    expect(imported!.width).toBeLessThanOrEqual(1280);
+    expect(imported!.height).toBeLessThanOrEqual(720);
 
-    expect(useTelemetryStore.getState().hasAnomaly).toBe(true);
-    expect(useTelemetryStore.getState().promptDigest).toContain('C4');
-    expect(useTelemetryStore.getState().cellHeatScores['C4']).toBeGreaterThanOrEqual(0.55);
+    // Update position & opacity
+    store.updatePageImage(imported!.id, { x: 100, y: 120, opacity: 0.5 }, pageId, true);
+    const updatedPage = useCanvasStore.getState().pages.find((p) => p.id === pageId);
+    expect(updatedPage?.referenceImages).toHaveLength(1);
+    expect(updatedPage?.referenceImages?.[0]?.opacity).toBe(0.5);
+    expect(updatedPage?.referenceImages?.[0]?.x).toBe(100);
 
-    // Draw one stroke then clearCurrentPage -> resets telemetry
-    store.commitStroke([
-      { x: 240, y: 340, pressure: 0.5, t: 0 },
-      { x: 260, y: 360, pressure: 0.5, t: 20 },
-    ]);
+    // Fit restores aspect-centered dimensions
+    store.fitPageImage(imported!.id, 0.84, pageId);
+    const fittedPage = useCanvasStore.getState().pages.find((p) => p.id === pageId);
+    expect(fittedPage?.referenceImages?.[0]?.x).toBeGreaterThan(80);
+
+    // Duplicate clones imported screenshots with fresh IDs
+    await store.duplicatePage(pageId);
+    const dupState = useCanvasStore.getState();
+    const dupPage = dupState.pages.find((p) => p.id === dupState.activePageId);
+    expect(dupPage?.referenceImages).toHaveLength(1);
+    expect(dupPage?.referenceImages?.[0]?.id).not.toBe(imported!.id);
+
+    // Remove cleans active page screenshot list
+    dupState.removePageImage(dupPage!.referenceImages![0]!.id);
+    const afterRemove = useCanvasStore
+      .getState()
+      .pages.find((p) => p.id === dupState.activePageId);
+    expect(afterRemove?.referenceImages ?? []).toHaveLength(0);
+  });
+
+  it('persists active AI sessions across reload simulation and cleans them up on clearCurrentPage', async () => {
+    const { useAiTraceStore } = await import('../useAiTraceStore.ts');
+    const store = useCanvasStore.getState();
+    const activePageId = store.activePageId;
+
+    useAiTraceStore.getState().loadDemoTrace({
+      pageId: activePageId,
+      width: 1280,
+      height: 720,
+    });
+    expect(useAiTraceStore.getState().sessionsByPage[activePageId]).toBeDefined();
+
+    // Wait briefly for shared IndexedDB write to flush, then verify persistence via loadAllTraceSessions
+    await new Promise((r) => setTimeout(r, 30));
+    const { getSharedWorkspaceRepository } = await import('../../core/storage/index.ts');
+    const savedSessions = await getSharedWorkspaceRepository().loadAllTraceSessions();
+    expect(savedSessions.some((s) => s.pageId === activePageId)).toBe(true);
+
+    // Clearing the current canvas page must also purge active AI trace session & IDB record
     store.clearCurrentPage();
-    expect(useTelemetryStore.getState().hasAnomaly).toBe(false);
-    expect(useTelemetryStore.getState().promptDigest).toBe('');
+    expect(useAiTraceStore.getState().sessionsByPage[activePageId]).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 30));
+    const remainingSessions = await getSharedWorkspaceRepository().loadAllTraceSessions();
+    expect(remainingSessions.some((s) => s.pageId === activePageId)).toBe(false);
   });
 });

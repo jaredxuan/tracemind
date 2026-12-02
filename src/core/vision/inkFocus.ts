@@ -1,12 +1,6 @@
 import type { GuidanceMode } from '../ai/types.ts';
 import type { BoundingBox, Point } from '../canvas/types.ts';
 import { pageToScreen, type ViewportState } from '../canvas/viewport.ts';
-import {
-  compileTelemetryDigest,
-  type CognitiveProcessSnapshot,
-  type CompiledTelemetryDigest,
-  type CompileTelemetryOptions,
-} from '../telemetry/processTracker.ts';
 import { GRID_COLS, GRID_COLUMN_LABELS, GRID_ROWS } from './gridSnapshot.ts';
 
 export const DEFAULT_MIN_LASSO_POINTS = 4;
@@ -16,11 +10,10 @@ export const DEFAULT_MIN_LASSO_PATH_LENGTH_PX = 44;
 export interface InkFocusLassoOptions {
   readonly canvasWidth: number;
   readonly canvasHeight: number;
-  readonly telemetrySnapshot?: CognitiveProcessSnapshot | null;
-  readonly telemetryOptions?: CompileTelemetryOptions;
   readonly minPoints?: number;
   readonly minSpanPx?: number;
   readonly minPathLengthPx?: number;
+  readonly now?: number;
 }
 
 export interface InkFocusSelection {
@@ -30,8 +23,6 @@ export interface InkFocusSelection {
   readonly pathLengthPx: number;
   readonly gridRangeLabel: string;
   readonly coveredCells: readonly string[];
-  readonly localTelemetry: CompiledTelemetryDigest;
-  readonly localTelemetryDigest: string;
   readonly createdAt: number;
 }
 
@@ -140,45 +131,6 @@ export function mapBoundsToGridCells(
 }
 
 /**
- * Extracts and compiles a 4D cognitive friction telemetry digest scoped strictly to
- * the grid cells inside the user's circled focus selection.
- */
-export function extractLocalTelemetryDigest(
-  snapshot: CognitiveProcessSnapshot | null | undefined,
-  targetCells: readonly string[],
-  options: CompileTelemetryOptions = {},
-): CompiledTelemetryDigest {
-  const cellSet = new Set(targetCells);
-  if (!snapshot || cellSet.size === 0) {
-    return compileTelemetryDigest(
-      {
-        frictionEvents: [],
-        pauseEvents: [],
-        kinematicAnomalies: [],
-        recentFocusHistory: [],
-        lastStrokeEndedAt: null,
-      },
-      options,
-    );
-  }
-
-  const filteredSnapshot: CognitiveProcessSnapshot = {
-    frictionEvents: snapshot.frictionEvents.filter((ev) => cellSet.has(ev.cell)),
-    pauseEvents: snapshot.pauseEvents.filter((ev) => cellSet.has(ev.cell)),
-    kinematicAnomalies: snapshot.kinematicAnomalies.filter((ev) => cellSet.has(ev.cell)),
-    recentFocusHistory: snapshot.recentFocusHistory
-      .map((entry) => ({
-        ...entry,
-        cells: entry.cells.filter((c) => cellSet.has(c)),
-      }))
-      .filter((entry) => entry.cells.length > 0),
-    lastStrokeEndedAt: snapshot.lastStrokeEndedAt,
-  };
-
-  return compileTelemetryDigest(filteredSnapshot, options);
-}
-
-/**
  * Validates and compiles a user's lasso gesture into an `InkFocusSelection`.
  * Rejects micro-taps, single clicks, and tiny hand jitter (`null`) so casual clicks never trigger menus.
  */
@@ -211,13 +163,7 @@ export function analyzeInkFocusLasso(
     options.canvasHeight,
   );
 
-  const localTelemetry = extractLocalTelemetryDigest(
-    options.telemetrySnapshot,
-    coveredCells,
-    options.telemetryOptions,
-  );
-
-  const now = options.telemetryOptions?.now ?? Date.now();
+  const now = options.now ?? Date.now();
   return {
     id: `ink-focus-${now}`,
     points: points.map((p) => ({
@@ -228,32 +174,26 @@ export function analyzeInkFocusLasso(
     pathLengthPx: Number(pathLengthPx.toFixed(1)),
     gridRangeLabel,
     coveredCells,
-    localTelemetry,
-    localTelemetryDigest: localTelemetry.promptDigest,
     createdAt: now,
   };
 }
 
 /**
- * Builds a deterministic zero-typing AI prompt scoped to the circled lasso area and local telemetry.
+ * Builds a deterministic zero-typing AI prompt scoped to the circled lasso area.
  */
 export function buildInkFocusPrompt(params: {
   readonly gridRangeLabel: string;
   readonly bounds: BoundingBox;
   readonly guidanceMode: GuidanceMode;
-  readonly localTelemetryDigest?: string;
 }): string {
-  const { gridRangeLabel, bounds, guidanceMode, localTelemetryDigest } = params;
+  const { gridRangeLabel, bounds, guidanceMode } = params;
   const boxCoords = `x=${Math.round(bounds.minX)}..${Math.round(bounds.maxX)}, y=${Math.round(bounds.minY)}..${Math.round(bounds.maxY)}`;
-  const localNote = localTelemetryDigest?.trim()
-    ? `该局部区域遥测信号：${localTelemetryDigest.trim()}。请优先针对其中涂改/停顿热点做出回应。`
-    : '该局部暂无高频异常遥测，请结合周围几何或题干语境进行分析。';
 
   if (guidanceMode === 'socratic') {
-    return `【墨水聚焦 · 苏格拉底启发 · 网格 ${gridRangeLabel}】用户使用聚焦笔圈选了局部区域 ${gridRangeLabel}（像素包围盒 ${boxCoords}）。${localNote}请严格围绕该圈选局部，按 Tier 1 -> Tier 2 -> Tier 3 输出渐进式辅助线索与启发问句，不要脱离选区泛泛作答。`;
+    return `【墨水聚焦 · 苏格拉底启发 · 网格 ${gridRangeLabel}】用户使用聚焦笔圈选了局部区域 ${gridRangeLabel}（像素包围盒 ${boxCoords}）。请严格围绕该圈选局部与周围几何/题干语境，按 Tier 1 -> Tier 2 -> Tier 3 输出渐进式辅助线索与启发问句，不要脱离选区泛泛作答。`;
   }
 
-  return `【墨水聚焦 · 局部直接解析 · 网格 ${gridRangeLabel}】用户使用聚焦笔圈选了局部区域 ${gridRangeLabel}（像素包围盒 ${boxCoords}）。${localNote}请聚焦该局部区域，直接给出精准诊断并在选区附近空白处补充引线标注或辅助线解答（严禁重描原画）。`;
+  return `【墨水聚焦 · 局部直接解析 · 网格 ${gridRangeLabel}】用户使用聚焦笔圈选了局部区域 ${gridRangeLabel}（像素包围盒 ${boxCoords}）。请聚焦该局部区域并结合周围题干语境，直接给出精准诊断并在选区附近补充编号锚点或辅助线解答（严禁重描原画）。`;
 }
 
 /**

@@ -117,10 +117,10 @@ export function PageSwitcher() {
       <div
         key={page.id}
         data-testid={`page-item-${page.id}`}
-        className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-xs transition-colors ${
+        className={`group flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors ${
           isActive
-            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-            : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+            ? 'tm-pill-active'
+            : 'hover:bg-[var(--tm-surface-subtle)]'
         }`}
       >
         {isEditing ? (
@@ -143,7 +143,7 @@ export function PageSwitcher() {
                   setEditingPageId(null);
                 }
               }}
-              className="w-full px-1.5 py-0.5 rounded bg-white text-zinc-900 text-xs outline-none border border-indigo-500"
+              className="w-full px-1.5 py-0.5 rounded bg-[var(--tm-surface-solid)] text-[var(--tm-ink)] text-xs outline-none border border-[var(--tm-border-strong)]"
             />
             <button
               type="submit"
@@ -207,126 +207,97 @@ export function PageSwitcher() {
   };
 
   return (
-    <div ref={containerRef} className="fixed top-4 left-4 z-30 max-w-[calc(100vw-2rem)]">
-      <div className="flex items-center gap-1 p-1 rounded-2xl border border-zinc-200/90 bg-white/90 text-zinc-800 shadow-md shadow-zinc-900/5 backdrop-blur-xl transition-colors duration-200 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-100 dark:shadow-black/40">
-        {/* Brand Badge */}
-        <div className="hidden sm:flex items-center gap-1.5 pl-2 pr-1.5 text-xs font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-          <span className="w-2 h-2 rounded-full bg-indigo-500" />
-          <span>TraceMind</span>
-        </div>
-
-        <div className="hidden sm:block w-px h-4 bg-zinc-200 dark:bg-zinc-700" />
-
+    <div ref={containerRef} className="fixed top-3.5 left-3.5 z-30 max-w-[calc(100vw-2rem)]">
+      <div className="flex items-center gap-0.5 p-1 rounded-full tm-glass transition-colors duration-200">
         {/* Active Page Dropdown Trigger */}
         <button
           type="button"
           data-testid="page-switcher-trigger"
           onClick={() => setIsOpen((prev) => !prev)}
-          className="flex items-center gap-1.5 h-7 px-2 rounded-xl text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors"
+          className="flex items-center gap-1.5 h-7 px-2.5 rounded-full text-xs font-medium hover:bg-[var(--tm-surface-subtle)] transition-colors"
         >
-          <Layers className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+          <Layers className="w-3.5 h-3.5 tm-muted shrink-0" />
           {activeFolder && (
-            <span className="hidden xl:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[10px] max-w-20 truncate">
-              {activeFolder.name}
+            <span className="hidden xl:inline text-[11px] tm-subtle max-w-20 truncate">
+              {activeFolder.name} /
             </span>
           )}
-          <span className="max-w-24 sm:max-w-28 truncate">
+          <span className="max-w-24 sm:max-w-32 truncate">
             {activePage?.title ?? '第 1 页'}
           </span>
-          <span className="text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+          <span className="text-[11px] tabular-nums tm-subtle">
             {pages.length > 0 ? `${activeIndex + 1}/${pages.length}` : '1/1'}
           </span>
           <ChevronDown
-            className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+            className={`w-3.5 h-3.5 tm-subtle transition-transform ${
               isOpen ? 'rotate-180' : ''
             }`}
           />
         </button>
 
-        {/* Quick Create Page Button */}
+        {/* Quick Create Page Icon */}
         <button
           type="button"
           data-testid="page-create-quick"
-          title="新建文件 / 画布页"
+          title="新建画布页"
           aria-label="新建画布页"
           onClick={() => {
             void createPage();
           }}
-          className="h-7 px-2 rounded-xl flex items-center gap-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors"
+          className="w-7 h-7 rounded-full flex items-center justify-center tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)] transition-colors"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">新建</span>
         </button>
 
-        {/* Keyless v1.1 Interactive Socratic Demo Entry */}
-        <button
-          type="button"
-          data-testid="launch-v11-demo-button"
-          title="无需 API Key：新建独立演示页，一键体验 4D 摩擦热力图、3 层苏格拉底引导与实时自适应反馈"
-          aria-label="体验 v1.1 演示"
-          onClick={() => {
-            setIsOpen(false);
-            void launchInteractiveDemoPage();
-          }}
-          className="h-7 px-2.5 rounded-xl flex items-center gap-1 text-[11px] font-medium whitespace-nowrap bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/70 transition-colors shrink-0"
-        >
-          <Sparkles className="w-3 h-3 text-indigo-500 dark:text-indigo-400 shrink-0" />
-          <span className="hidden sm:inline">体验 v1.1 演示</span>
-          <span className="sm:hidden">v1.1 演示</span>
-        </button>
-
-        <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-700" />
+        <div className="w-px h-3.5 mx-0.5 bg-[var(--tm-border)]" />
 
         {/* File Manager Modal Trigger */}
         <button
           type="button"
           data-testid="workspace-manager-trigger"
-          title="文件管理与文件夹归类"
+          title="文件管理"
           aria-label="文件管理"
           onClick={() => {
             setIsOpen(false);
             openWorkspaceManager('files');
           }}
-          className="h-7 px-2 rounded-xl flex items-center gap-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors"
+          className="w-7 h-7 rounded-full flex items-center justify-center tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)] transition-colors"
         >
-          <FolderKanban className="w-3.5 h-3.5 text-indigo-500" />
-          <span className="hidden lg:inline">管理</span>
+          <FolderKanban className="w-3.5 h-3.5" />
         </button>
 
         {/* Export Center Modal Trigger */}
         <button
           type="button"
           data-testid="export-center-trigger"
-          title="导出 PNG / SVG / 备份文件"
+          title="导出 PNG / SVG / 备份"
           aria-label="导出"
           onClick={() => {
             setIsOpen(false);
             openWorkspaceManager('export');
           }}
-          className="h-7 px-2 rounded-xl flex items-center gap-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors"
+          className="w-7 h-7 rounded-full flex items-center justify-center tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)] transition-colors"
         >
-          <Download className="w-3.5 h-3.5 text-emerald-500" />
-          <span className="hidden md:inline">导出</span>
+          <Download className="w-3.5 h-3.5" />
         </button>
 
-        {/* Unified Settings Modal Trigger (Canvas Preferences Tab) */}
+        {/* Unified Settings Modal Trigger */}
         <button
           type="button"
           data-testid="unified-settings-trigger"
-          title="设置中心（AI 模型与画布偏好）"
+          title="偏好与模型设置"
           aria-label="设置"
           onClick={() => {
             setIsOpen(false);
             openSettings(undefined, 'canvas');
           }}
-          className={`h-7 px-2 rounded-xl flex items-center gap-1 text-[11px] font-medium transition-colors ${
+          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
             isSettingsOpen
-              ? 'bg-indigo-600 text-white shadow-xs'
-              : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white'
+              ? 'tm-pill-active'
+              : 'tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)]'
           }`}
         >
           <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">设置</span>
         </button>
       </div>
 
@@ -334,10 +305,10 @@ export function PageSwitcher() {
       {isOpen && (
         <div
           data-testid="page-switcher-menu"
-          className="mt-2 w-72 rounded-2xl border border-zinc-200/90 bg-white/95 p-2 shadow-xl shadow-zinc-900/10 backdrop-blur-xl dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:shadow-black/50"
+          className="mt-2 w-72 rounded-2xl tm-glass p-2"
         >
           <div className="flex items-center justify-between px-2 py-1 mb-1">
-            <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+            <span className="text-[11px] font-medium tm-muted">
               {folders.length} 个文件夹 · {pages.length} 页
             </span>
             <div className="flex items-center gap-2">
@@ -346,7 +317,7 @@ export function PageSwitcher() {
                 data-testid="dropdown-new-folder-toggle"
                 onClick={() => setIsCreatingFolder((prev) => !prev)}
                 title="新建文件夹"
-                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-zinc-600 hover:text-indigo-600 dark:text-zinc-300 dark:hover:text-indigo-400"
+                className="inline-flex items-center gap-0.5 text-[11px] font-medium tm-muted hover:text-[var(--tm-ink)] transition-colors"
               >
                 <FolderPlus className="w-3 h-3" />
                 <span>建文件夹</span>
@@ -357,9 +328,9 @@ export function PageSwitcher() {
                   setIsOpen(false);
                   openWorkspaceManager('files');
                 }}
-                className="text-[11px] font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+                className="text-[11px] font-medium text-[var(--tm-studio)] hover:opacity-80 transition-opacity"
               >
-                管理...
+                管理
               </button>
             </div>
           </div>
@@ -375,13 +346,13 @@ export function PageSwitcher() {
                 data-testid="dropdown-new-folder-input"
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="输入文件夹名称..."
-                className="flex-1 px-2 py-1 rounded-lg border border-indigo-400 bg-white dark:bg-zinc-800 text-xs outline-none"
+                placeholder="文件夹名称…"
+                className="flex-1 px-2.5 py-1 rounded-lg border tm-divider bg-[var(--tm-surface-solid)] text-xs outline-none focus:border-[var(--tm-border-strong)]"
               />
               <button
                 type="submit"
                 data-testid="dropdown-new-folder-submit"
-                className="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-medium hover:bg-indigo-500"
+                className="px-2.5 py-1 rounded-lg tm-pill-active text-[11px] font-medium hover:opacity-90"
               >
                 创建
               </button>
@@ -398,22 +369,22 @@ export function PageSwitcher() {
                     type="button"
                     data-testid={`dropdown-folder-toggle-${folder.id}`}
                     onClick={() => toggleFolderExpanded(folder.id)}
-                    className="w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg text-[11px] font-semibold text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/80 transition-colors"
+                    className="w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)] transition-colors"
                   >
                     <span className="flex items-center gap-1.5 truncate">
                       {expanded ? (
-                        <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                        <ChevronDown className="w-3 h-3 tm-subtle shrink-0" />
                       ) : (
-                        <ChevronRight className="w-3 h-3 text-zinc-400 shrink-0" />
+                        <ChevronRight className="w-3 h-3 tm-subtle shrink-0" />
                       )}
                       {expanded ? (
-                        <FolderOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                        <FolderOpen className="w-3.5 h-3.5 text-[var(--tm-studio)] shrink-0" />
                       ) : (
-                        <Folder className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                        <Folder className="w-3.5 h-3.5 text-[var(--tm-studio)] shrink-0" />
                       )}
                       <span className="truncate">{folder.name}</span>
                     </span>
-                    <span className="text-[10px] font-normal tabular-nums text-zinc-400">
+                    <span className="text-[10px] font-normal tabular-nums tm-subtle">
                       {childPages.length}
                     </span>
                   </button>
@@ -423,7 +394,7 @@ export function PageSwitcher() {
                       {childPages.length > 0 ? (
                         childPages.map(renderPageRow)
                       ) : (
-                        <div className="px-2 py-1 text-[10px] text-zinc-400">
+                        <div className="px-2 py-1 text-[10px] tm-subtle">
                           空文件夹
                         </div>
                       )}
@@ -434,26 +405,41 @@ export function PageSwitcher() {
             })}
 
             {folders.length > 0 && rootPages.length > 0 && (
-              <div className="px-2 pt-1 text-[10px] font-medium text-zinc-400 dark:text-zinc-500">
-                未归类（根目录）
+              <div className="px-2 pt-1 text-[10px] font-medium tm-subtle">
+                根目录
               </div>
             )}
 
             <div className="space-y-0.5">{rootPages.map(renderPageRow)}</div>
           </div>
 
-          <button
-            type="button"
-            data-testid="page-create-menu"
-            onClick={() => {
-              void createPage({ folderId: null });
-              setIsOpen(false);
-            }}
-            className="mt-2 w-full flex items-center justify-center gap-1.5 py-2 rounded-xl border border-dashed border-zinc-300 text-xs font-medium text-zinc-600 hover:border-zinc-400 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-800/70 transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>在根目录新建页</span>
-          </button>
+          <div className="mt-2 pt-2 border-t tm-divider grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              data-testid="page-create-menu"
+              onClick={() => {
+                void createPage({ folderId: null });
+                setIsOpen(false);
+              }}
+              className="flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[var(--tm-surface-subtle)] hover:bg-[var(--tm-border)] text-xs font-medium transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>新建画板</span>
+            </button>
+            <button
+              type="button"
+              data-testid="launch-v11-demo-button"
+              title="加载示例画板"
+              onClick={() => {
+                setIsOpen(false);
+                void launchInteractiveDemoPage();
+              }}
+              className="flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[var(--tm-surface-subtle)] hover:bg-[var(--tm-border)] text-xs font-medium transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[var(--tm-studio)]" />
+              <span>示例画板</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

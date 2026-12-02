@@ -1,19 +1,26 @@
 import type { GridSnapshotResult } from '../vision/gridSnapshot.ts';
+import {
+  buildFollowUpInstructionAddendum,
+  buildNormalizedConversationHistory,
+  formatFollowUpContextSeedMessage,
+} from './followUpContext.ts';
 import { buildUnifiedScanInstruction } from './prompts.ts';
 import {
   mapHttpFailureToAiError,
   parseStructuredScanJson,
+  type ContentBounds,
 } from './responseParser.ts';
 import {
-  isOfficialGeminiEndpoint,
   loadStoredApiKey,
   loadStoredModel,
   validateApiKeyForProvider,
+  validateEndpointUrl,
 } from './settings.ts';
 import {
   AiClientError,
   DEFAULT_GEMINI_MODEL,
   GeminiApiError,
+  type AiFollowUpContext,
   type AiProviderId,
   type AnalysisMode,
   type GeminiScanResult,
@@ -27,51 +34,90 @@ export function buildAnalysisPrompt(
   width: number,
   height: number,
   userPrompt?: string,
-  telemetryDigest?: string,
   guidanceMode?: GuidanceMode,
+  strokeAnchorContext?: string,
+  hasReferenceImages?: boolean,
+  isFollowUp?: boolean,
 ): string {
-  return buildUnifiedScanInstruction({
+  const base = buildUnifiedScanInstruction({
     mode,
     width,
     height,
     userPrompt,
-    telemetryDigest,
+    strokeAnchorContext,
     guidanceMode,
+    hasReferenceImages,
     isVisionInput: true,
   });
+  if (!isFollowUp) {
+    return base;
+  }
+  return `${base}\n\n${buildFollowUpInstructionAddendum(true)}`;
 }
 
 export function buildGeminiRequestBody(
   snapshot: GridSnapshotResult,
   mode: AnalysisMode,
   userPrompt?: string,
-  telemetryDigest?: string,
   guidanceMode?: GuidanceMode,
+  strokeAnchorContext?: string,
+  hasReferenceImages?: boolean,
+  followUpContext?: AiFollowUpContext,
 ): Record<string, unknown> {
-  return {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: buildAnalysisPrompt(
-              mode,
-              snapshot.width,
-              snapshot.height,
-              userPrompt,
-              telemetryDigest,
-              guidanceMode,
-            ),
-          },
-          {
-            inline_data: {
-              mime_type: snapshot.mimeType,
-              data: snapshot.base64Data,
+  const baseInstruction = buildAnalysisPrompt(
+    mode,
+    snapshot.width,
+    snapshot.height,
+    userPrompt,
+    guidanceMode,
+    strokeAnchorContext,
+    hasReferenceImages,
+    Boolean(followUpContext),
+  );
+
+  const contents = followUpContext
+    ? [
+        ...buildNormalizedConversationHistory(
+          followUpContext,
+          `${baseInstruction}\n\n${formatFollowUpContextSeedMessage(followUpContext)}`,
+        ).map((msg) => ({
+          role: msg.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: msg.text }],
+        })),
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `请结合最新画板图像与以上历史解析继续回答追问并严格输出 JSON：${followUpContext.question || userPrompt?.trim() || ''}`,
             },
-          },
-        ],
-      },
-    ],
+            {
+              inline_data: {
+                mime_type: snapshot.mimeType,
+                data: snapshot.base64Data,
+              },
+            },
+          ],
+        },
+      ]
+    : [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: baseInstruction,
+            },
+            {
+              inline_data: {
+                mime_type: snapshot.mimeType,
+                data: snapshot.base64Data,
+              },
+            },
+          ],
+        },
+      ];
+
+  return {
+    contents,
     generationConfig: {
       temperature: 0.2,
       responseMimeType: 'application/json',
@@ -83,10 +129,61 @@ export function buildGeminiRequestBody(
             description:
               'Clear visual answer, structural diagnosis, or critique in Simplified Chinese.',
           },
+          traceAnchors: {
+            type: 'ARRAY',
+            description:
+              'Primary numbered callout markers (① ② ③) anchored onto canvas keypoints/regions, paired with step explanations.',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                number: {
+                  type: 'INTEGER',
+                  description: 'Sequential callout number starting at 1.',
+                },
+                x: {
+                  type: 'NUMBER',
+                  description: 'Absolute horizontal pixel coordinate within [0, width].',
+                },
+                y: {
+                  type: 'NUMBER',
+                  description: 'Absolute vertical pixel coordinate within [0, height].',
+                },
+                radius: {
+                  type: 'NUMBER',
+                  description: 'Highlight focus region radius in px (recommended 24..72).',
+                },
+                title: {
+                  type: 'STRING',
+                  description: 'Concise Simplified Chinese heading for this step.',
+                },
+                detail: {
+                  type: 'STRING',
+                  description: 'Clear step-by-step explanation in Simplified Chinese.',
+                },
+                color: {
+                  type: 'STRING',
+                  description: 'Optional hex accent color.',
+                },
+                stepIndex: {
+                  type: 'INTEGER',
+                  description: 'Zero-based step index linking card and marker.',
+                },
+                tier: {
+                  type: 'INTEGER',
+                  description: 'Optional Socratic tier (1=anchor, 2=skeleton, 3=solution).',
+                },
+                hint: {
+                  type: 'STRING',
+                  description: 'Optional Simplified Chinese guiding question.',
+                },
+              },
+              required: ['number', 'x', 'y', 'title', 'detail', 'stepIndex'],
+            },
+          },
           tracePaths: {
             type: 'ARRAY',
             description:
-              'NEW additive SVG path overlays (answers, leader lines, auxiliary lines, redlines) aligned to canvas pixels. Never redraw existing user strokes.',
+              'Optional 0-3 crisp straight vector construction lines (M x1 y1 L x2 y2) aligned to canvas pixels. Avoid crooked freehand paths.',
             items: {
               type: 'OBJECT',
               properties: {
@@ -105,7 +202,7 @@ export function buildGeminiRequestBody(
                 },
                 tier: {
                   type: 'INTEGER',
-                  description: 'Optional Socratic cognitive tier (1=anchor, 2=skeleton, 3=solution).',
+                  description: 'Optional Socratic tier (1=anchor, 2=skeleton, 3=solution).',
                 },
                 hint: {
                   type: 'STRING',
@@ -148,7 +245,7 @@ export function buildGeminiRequestBody(
                 },
                 tier: {
                   type: 'INTEGER',
-                  description: 'Optional Socratic cognitive tier (1=anchor, 2=skeleton, 3=solution).',
+                  description: 'Optional Socratic tier (1=anchor, 2=skeleton, 3=solution).',
                 },
                 hint: {
                   type: 'STRING',
@@ -159,7 +256,7 @@ export function buildGeminiRequestBody(
             },
           },
         },
-        required: ['diagnosis', 'tracePaths', 'traceLabels'],
+        required: ['diagnosis', 'traceAnchors', 'tracePaths', 'traceLabels'],
       },
     },
   };
@@ -187,6 +284,12 @@ export function parseAndValidateGeminiResponse(
   model: string,
   providerId: AiProviderId = 'gemini',
   providerLabel?: string,
+  canvasSize?: {
+    readonly canvasWidth?: number;
+    readonly canvasHeight?: number;
+    readonly contentBounds?: ContentBounds | undefined;
+    readonly allowEmptyOverlays?: boolean;
+  },
 ): GeminiScanResult {
   const raw = payload as RawGeminiResponse | null;
   if (!raw || typeof raw !== 'object') {
@@ -217,7 +320,7 @@ export function parseAndValidateGeminiResponse(
     );
   }
 
-  return parseStructuredScanJson(rawText, providerId, mode, model, providerLabel);
+  return parseStructuredScanJson(rawText, providerId, mode, model, providerLabel, canvasSize);
 }
 
 export interface AnalyzeCanvasOptions {
@@ -227,8 +330,11 @@ export interface AnalyzeCanvasOptions {
   readonly snapshot: GridSnapshotResult;
   readonly mode: AnalysisMode;
   readonly userPrompt?: string;
-  readonly telemetryDigest?: string;
+  readonly strokeAnchorContext?: string;
+  readonly hasReferenceImages?: boolean;
+  readonly contentBounds?: ContentBounds | undefined;
   readonly guidanceMode?: GuidanceMode;
+  readonly followUpContext?: AiFollowUpContext;
   readonly apiKey?: string;
   readonly model?: string;
   readonly signal?: AbortSignal;
@@ -240,7 +346,15 @@ export async function analyzeCanvasWithGemini(
   options: AnalyzeCanvasOptions,
 ): Promise<GeminiScanResult> {
   const providerId = options.providerId ?? 'gemini';
-  const baseUrl = (options.endpointBase ?? GEMINI_API_BASE_URL).replace(/\/+$/, '');
+  const rawBaseUrl = (options.endpointBase ?? GEMINI_API_BASE_URL).replace(/\/+$/, '');
+  const endpointCheck = validateEndpointUrl(rawBaseUrl, 'gemini-native');
+  if (!endpointCheck.valid) {
+    throw new GeminiApiError(
+      'INVALID_ENDPOINT',
+      endpointCheck.error ?? 'Gemini 请求地址格式无效',
+    );
+  }
+  const baseUrl = endpointCheck.normalizedEndpoint;
   const rawKey = options.apiKey !== undefined ? options.apiKey : loadStoredApiKey(providerId);
   const keyCheck = validateApiKeyForProvider(
     providerId,
@@ -260,18 +374,15 @@ export async function analyzeCanvasWithGemini(
 
   const model =
     (options.model ?? loadStoredModel(providerId)).trim() || DEFAULT_GEMINI_MODEL;
-  const officialGemini = isOfficialGeminiEndpoint(baseUrl);
-  const endpoint = keyCheck.normalizedKey && officialGemini
-    ? `${baseUrl}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(
-        keyCheck.normalizedKey,
-      )}`
-    : `${baseUrl}/${encodeURIComponent(model)}:generateContent`;
+  const endpoint = `${baseUrl}/${encodeURIComponent(model)}:generateContent`;
   const body = buildGeminiRequestBody(
     options.snapshot,
     options.mode,
     options.userPrompt,
-    options.telemetryDigest,
     options.guidanceMode,
+    options.strokeAnchorContext,
+    options.hasReferenceImages,
+    options.followUpContext,
   );
 
   const timeoutMs = options.timeoutMs ?? 45000;
@@ -331,6 +442,12 @@ export async function analyzeCanvasWithGemini(
       model,
       providerId,
       options.providerLabel ?? 'Gemini',
+      {
+        canvasWidth: options.snapshot.width,
+        canvasHeight: options.snapshot.height,
+        ...(options.contentBounds ? { contentBounds: options.contentBounds } : {}),
+        ...(options.followUpContext ? { allowEmptyOverlays: true } : {}),
+      },
     );
   } catch (error) {
     if (error instanceof AiClientError) {

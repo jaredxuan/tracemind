@@ -2,6 +2,85 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Unified Studio Brand Tokens: Warm Vellum Paper (Light) & Matte Slate (Dark) */
+:root {
+  --tm-desk: #eae5dc;
+  --tm-paper: #f9f5ec;
+  --tm-ink: #22201d;
+  --tm-ink-muted: #6d675e;
+  --tm-ink-subtle: #9d968a;
+  --tm-surface: rgba(252, 249, 242, 0.88);
+  --tm-surface-solid: #faf7f0;
+  --tm-surface-subtle: rgba(34, 32, 29, 0.045);
+  --tm-border: rgba(34, 32, 29, 0.085);
+  --tm-border-strong: rgba(34, 32, 29, 0.16);
+  --tm-accent: #2a2723;
+  --tm-accent-ink: #faf7f0;
+  --tm-studio: #476257;
+  --tm-studio-soft: rgba(71, 98, 87, 0.11);
+  --tm-shadow: 0 10px 28px -10px rgba(34, 32, 29, 0.14);
+  --tm-modal-shadow: 0 24px 56px -16px rgba(34, 32, 29, 0.22);
+}
+
+.dark {
+  --tm-desk: #15171a;
+  --tm-paper: #1e2126;
+  --tm-ink: #eae6df;
+  --tm-ink-muted: #989389;
+  --tm-ink-subtle: #69655d;
+  --tm-surface: rgba(32, 35, 40, 0.9);
+  --tm-surface-solid: #1e2126;
+  --tm-surface-subtle: rgba(234, 230, 223, 0.06);
+  --tm-border: rgba(234, 230, 223, 0.09);
+  --tm-border-strong: rgba(234, 230, 223, 0.18);
+  --tm-accent: #eae6df;
+  --tm-accent-ink: #1b1e22;
+  --tm-studio: #819e91;
+  --tm-studio-soft: rgba(129, 158, 145, 0.15);
+  --tm-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.5);
+  --tm-modal-shadow: 0 28px 64px -16px rgba(0, 0, 0, 0.65);
+}
+
+@layer components {
+  .tm-glass {
+    background-color: var(--tm-surface);
+    color: var(--tm-ink);
+    border: 1px solid var(--tm-border);
+    box-shadow: var(--tm-shadow);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+
+  .tm-modal {
+    background-color: var(--tm-surface-solid);
+    color: var(--tm-ink);
+    border: 1px solid var(--tm-border);
+    box-shadow: var(--tm-modal-shadow);
+  }
+
+  .tm-divider {
+    border-color: var(--tm-border);
+  }
+
+  .tm-muted {
+    color: var(--tm-ink-muted);
+  }
+
+  .tm-subtle {
+    color: var(--tm-ink-subtle);
+  }
+
+  .tm-pill-active {
+    background-color: var(--tm-accent);
+    color: var(--tm-accent-ink);
+  }
+
+  .tm-studio-badge {
+    background-color: var(--tm-studio-soft);
+    color: var(--tm-studio);
+  }
+}
+
 @layer base {
   html,
   body,
@@ -73,4 +152,20 @@ input[type="range"].tracemind-slider::-webkit-slider-thumb {
 
 .tracemind-focus-marching {
   animation: tracemind-focus-marching 1.1s linear infinite;
+}
+
+/* KaTeX studio typography refinements for light warm paper & dark slate panels */
+.tm-katex-inline .katex {
+  font-size: 1.03em;
+  line-height: 1.3;
+}
+
+.tm-katex-block .katex-display {
+  margin: 0.15em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.tm-katex-block .katex {
+  font-size: 1.04em;
 }

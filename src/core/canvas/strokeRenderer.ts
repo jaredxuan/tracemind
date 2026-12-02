@@ -1,5 +1,14 @@
 import { getStroke, type StrokeOptions } from 'perfect-freehand';
-import type { PaperBackground, Stroke, StrokePoint, StrokeStyle, ThemeMode } from './types.ts';
+import type {
+  BoundingBox,
+  CanvasShapeData,
+  PaperBackground,
+  Stroke,
+  StrokePoint,
+  StrokeStyle,
+  TextAnnotationData,
+  ThemeMode,
+} from './types.ts';
 
 const strokePathCache = new WeakMap<Stroke, Path2D>();
 
@@ -132,24 +141,162 @@ export function getStrokePath2D(stroke: Stroke): Path2D {
   return path;
 }
 
+export function drawTextAnnotationToContext(
+  ctx: CanvasRenderingContext2D,
+  ann: TextAnnotationData,
+  theme: ThemeMode,
+): void {
+  const align = ann.align ?? 'center';
+  const lines = ann.text.split(/\r?\n/);
+  const lineHeight = Math.max(14, ann.fontSize * 1.32);
+
+  ctx.save();
+  ctx.font =
+    align === 'left'
+      ? `500 ${ann.fontSize}px "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`
+      : `600 ${ann.fontSize}px "Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif`;
+  ctx.textAlign = align;
+  ctx.textBaseline = align === 'left' ? 'top' : 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(2.5, Math.round(ann.fontSize * 0.18));
+  ctx.strokeStyle = PAPER_THEMES[theme].fill;
+  ctx.fillStyle = resolveStrokeDisplayColor(ann.color, theme);
+
+  const startOffset = align === 'left' ? 0 : -((lines.length - 1) * lineHeight) / 2;
+  lines.forEach((line, idx) => {
+    const drawY = ann.y + startOffset + idx * lineHeight;
+    if (align === 'center') {
+      ctx.strokeText(line, ann.x, drawY);
+    }
+    ctx.fillText(line, ann.x, drawY);
+  });
+  ctx.restore();
+}
+
+export function drawShapeObjectToContext(
+  ctx: CanvasRenderingContext2D,
+  shape: CanvasShapeData,
+  style: StrokeStyle,
+  theme: ThemeMode,
+): void {
+  const displayColor = resolveStrokeDisplayColor(style.color, theme);
+  const strokeWidth = Math.max(1, style.size);
+
+  ctx.save();
+  ctx.strokeStyle = displayColor;
+  ctx.fillStyle = displayColor;
+  ctx.lineWidth = strokeWidth;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.globalAlpha = style.opacity;
+
+  if (shape.kind === 'rect') {
+    const x = Math.min(shape.x, shape.x + shape.width);
+    const y = Math.min(shape.y, shape.y + shape.height);
+    const w = Math.abs(shape.width);
+    const h = Math.abs(shape.height);
+    const r = Math.min(4, w * 0.15, h * 0.15);
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function' && r >= 1) {
+      ctx.roundRect(x, y, w, h, r);
+    } else {
+      ctx.rect(x, y, w, h);
+    }
+    if (shape.filled) {
+      ctx.save();
+      ctx.globalAlpha = style.opacity * 0.12;
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (shape.kind === 'ellipse') {
+    const x = Math.min(shape.x, shape.x + shape.width);
+    const y = Math.min(shape.y, shape.y + shape.height);
+    const w = Math.abs(shape.width);
+    const h = Math.abs(shape.height);
+    ctx.beginPath();
+    ctx.ellipse(x + w / 2, y + h / 2, Math.max(1, w / 2), Math.max(1, h / 2), 0, 0, Math.PI * 2);
+    if (shape.filled) {
+      ctx.save();
+      ctx.globalAlpha = style.opacity * 0.12;
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  const x1 = shape.x;
+  const y1 = shape.y;
+  const x2 = shape.x + shape.width;
+  const y2 = shape.y + shape.height;
+
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+
+  if (shape.kind === 'arrow') {
+    const len = Math.hypot(shape.width, shape.height);
+    if (len >= 6) {
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const headLen = Math.max(10, Math.min(28, strokeWidth * 3.2));
+      const wingAngle = (27 * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(
+        x2 - headLen * Math.cos(angle - wingAngle),
+        y2 - headLen * Math.sin(angle - wingAngle),
+      );
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(
+        x2 - headLen * Math.cos(angle + wingAngle),
+        y2 - headLen * Math.sin(angle + wingAngle),
+      );
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+export function drawMarqueeSelectionRect(
+  ctx: CanvasRenderingContext2D,
+  box: BoundingBox,
+  theme: ThemeMode,
+): void {
+  const x = Math.min(box.minX, box.maxX);
+  const y = Math.min(box.minY, box.maxY);
+  const w = Math.abs(box.maxX - box.minX);
+  const h = Math.abs(box.maxY - box.minY);
+  if (w < 2 || h < 2) return;
+
+  ctx.save();
+  ctx.fillStyle = theme === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(24, 24, 27, 0.05)';
+  ctx.strokeStyle = theme === 'dark' ? 'rgba(244, 244, 245, 0.55)' : 'rgba(24, 24, 27, 0.45)';
+  ctx.lineWidth = 1.25;
+  ctx.setLineDash([4, 3]);
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
 export function drawStrokeToContext(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
   theme: ThemeMode,
 ): void {
   if (stroke.textAnnotation) {
-    const ann = stroke.textAnnotation;
-    ctx.save();
-    ctx.font = `600 ${ann.fontSize}px "Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(3, Math.round(ann.fontSize * 0.2));
-    ctx.strokeStyle = theme === 'dark' ? '#0f1117' : '#fafaf9';
-    ctx.strokeText(ann.text, ann.x, ann.y);
-    ctx.fillStyle = resolveStrokeDisplayColor(ann.color, theme);
-    ctx.fillText(ann.text, ann.x, ann.y);
-    ctx.restore();
+    drawTextAnnotationToContext(ctx, stroke.textAnnotation, theme);
+    return;
+  }
+
+  if (stroke.shape) {
+    drawShapeObjectToContext(ctx, stroke.shape, stroke.style, theme);
     return;
   }
 
@@ -221,6 +368,7 @@ export function renderCommittedStrokes(
 }
 
 interface PaperThemeColors {
+  readonly desk: string;
   readonly fill: string;
   readonly dot: string;
   readonly gridMinor: string;
@@ -228,20 +376,22 @@ interface PaperThemeColors {
   readonly ruled: string;
 }
 
-const PAPER_THEMES: Record<ThemeMode, PaperThemeColors> = {
+export const PAPER_THEMES: Record<ThemeMode, PaperThemeColors> = {
   light: {
-    fill: '#fafaf9',
-    dot: '#cbd5e1',
-    gridMinor: '#ececef',
-    gridMajor: '#dcdce2',
-    ruled: '#e4e4e7',
+    desk: '#eae5dc',
+    fill: '#f9f5ec',
+    dot: '#c8c0b2',
+    gridMinor: '#ede8dc',
+    gridMajor: '#dfd8c8',
+    ruled: '#e7e1d4',
   },
   dark: {
-    fill: '#0f1117',
-    dot: '#2b3140',
-    gridMinor: '#191d27',
-    gridMajor: '#242a38',
-    ruled: '#202634',
+    desk: '#15171a',
+    fill: '#1e2126',
+    dot: '#353941',
+    gridMinor: '#282c33',
+    gridMajor: '#343942',
+    ruled: '#2d323a',
   },
 };
 

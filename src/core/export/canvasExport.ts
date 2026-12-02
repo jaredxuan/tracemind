@@ -1,5 +1,8 @@
-import { clampTraceLabelCoordinates } from '../ai/commitToCanvas.ts';
-import type { TraceLabelItem, TracePathStep } from '../ai/types.ts';
+import {
+  buildAiOverlaySvgFragment,
+  drawAiOverlayToContext,
+  type AiOverlayExportData,
+} from './aiOverlayExport.ts';
 import { computeStrokeBoundingBox } from '../canvas/eraser.ts';
 import {
   computeStrokeOutline,
@@ -9,30 +12,35 @@ import {
   resolveStrokeDisplayColor,
 } from '../canvas/strokeRenderer.ts';
 import {
+  drawDecodedImagesToContext,
+  loadDecodedImagesForPage,
+  type DecodedDrawableImage,
+} from '../canvas/imageUtils.ts';
+import {
   PEN_HIGHLIGHTER_DEFAULT_OPACITY,
+  type CanvasShapeData,
   type FolderDocument,
   type PageDocument,
+  type PageReferenceImage,
   type PaperBackground,
+  type ShapeKind,
   type Stroke,
   type StrokePoint,
   type StrokeTool,
   type ThemeMode,
 } from '../canvas/types.ts';
 
-export type ExportFormat = 'png' | 'svg' | 'json';
+export type { AiOverlayExportData };
 
-export interface AiOverlayExportData {
-  readonly tracePaths: readonly TracePathStep[];
-  readonly traceLabels: readonly TraceLabelItem[];
-  readonly defaultColor: string;
-  readonly opacity?: number;
-}
+export type ExportFormat = 'png' | 'svg' | 'json';
 
 export interface RenderExportCanvasOptions {
   readonly width: number;
   readonly height: number;
   readonly scale?: number;
   readonly strokes: readonly Stroke[];
+  readonly referenceImages?: readonly PageReferenceImage[];
+  readonly decodedImages?: readonly DecodedDrawableImage[];
   readonly background: PaperBackground;
   readonly theme: ThemeMode;
   readonly includeBackground: boolean;
@@ -43,6 +51,7 @@ export interface ExportSvgOptions {
   readonly width: number;
   readonly height: number;
   readonly strokes: readonly Stroke[];
+  readonly referenceImages?: readonly PageReferenceImage[];
   readonly background: PaperBackground;
   readonly theme: ThemeMode;
   readonly includeBackground: boolean;
@@ -90,49 +99,6 @@ export function sanitizeExportFileName(raw: string, fallback = 'tracemind-note')
   return cleaned || fallback;
 }
 
-function drawAiOverlayToContext(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  theme: ThemeMode,
-  overlay: AiOverlayExportData,
-): void {
-  const opacity = Math.max(0, Math.min(1, overlay.opacity ?? 0.92));
-  const haloColor = theme === 'dark' ? '#0f1117' : '#fafaf9';
-
-  ctx.save();
-  ctx.globalAlpha = opacity;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 2.75;
-
-  for (const step of overlay.tracePaths) {
-    const color = resolveStrokeDisplayColor(step.color ?? overlay.defaultColor, theme);
-    ctx.strokeStyle = color;
-    try {
-      const path = new Path2D(step.d);
-      ctx.stroke(path);
-    } catch {
-      // Ignore malformed SVG paths during canvas export
-    }
-  }
-
-  for (const label of overlay.traceLabels) {
-    const clamped = clampTraceLabelCoordinates(label.x, label.y, width, height);
-    ctx.font = `600 ${label.fontSize}px "Segoe Print", "KaiTi", "STKaiti", "PingFang SC", cursive, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(3, Math.round(label.fontSize * 0.22));
-    ctx.strokeStyle = haloColor;
-    ctx.strokeText(label.text, clamped.x, clamped.y);
-    ctx.fillStyle = resolveStrokeDisplayColor(label.color, theme);
-    ctx.fillText(label.text, clamped.x, clamped.y);
-  }
-
-  ctx.restore();
-}
-
 export function renderPageToCanvas(options: RenderExportCanvasOptions): HTMLCanvasElement {
   const safeWidth = Math.max(1, Math.round(options.width));
   const safeHeight = Math.max(1, Math.round(options.height));
@@ -155,6 +121,10 @@ export function renderPageToCanvas(options: RenderExportCanvasOptions): HTMLCanv
     ctx.clearRect(0, 0, safeWidth, safeHeight);
   }
 
+  if (options.decodedImages && options.decodedImages.length > 0) {
+    drawDecodedImagesToContext(ctx, options.decodedImages);
+  }
+
   for (const stroke of options.strokes) {
     drawStrokeToContext(ctx, stroke, options.theme);
   }
@@ -169,7 +139,15 @@ export function renderPageToCanvas(options: RenderExportCanvasOptions): HTMLCanv
 export async function exportPageToPngBlob(
   options: RenderExportCanvasOptions,
 ): Promise<Blob> {
-  const canvas = renderPageToCanvas(options);
+  const decodedImages =
+    options.decodedImages ??
+    (options.referenceImages && options.referenceImages.length > 0
+      ? await loadDecodedImagesForPage(options.referenceImages)
+      : []);
+  const canvas = renderPageToCanvas({
+    ...options,
+    decodedImages,
+  });
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
@@ -194,6 +172,9 @@ export function renderPageThumbnailDataUrl(options: {
   readonly thumbWidth?: number;
   readonly thumbHeight?: number;
 }): string {
+  if (typeof document === 'undefined') {
+    return '';
+  }
   const thumbW = Math.max(80, options.thumbWidth ?? 280);
   const thumbH = Math.max(50, options.thumbHeight ?? 168);
   const srcW = Math.max(320, options.sourceWidth);
@@ -240,7 +221,7 @@ function buildSvgBackgroundFragment(
   background: PaperBackground,
   theme: ThemeMode,
 ): { readonly defs: string; readonly elements: string } {
-  const fill = theme === 'dark' ? '#0f1117' : '#fafaf9';
+  const fill = theme === 'dark' ? '#1e2126' : '#f9f5ec';
   const dotColor = theme === 'dark' ? '#2b3140' : '#cbd5e1';
   const gridMinor = theme === 'dark' ? '#191d27' : '#ececef';
   const ruled = theme === 'dark' ? '#202634' : '#e4e4e7';
@@ -275,7 +256,7 @@ function buildSvgBackgroundFragment(
 export function exportPageToSvgString(options: ExportSvgOptions): string {
   const width = Math.max(1, Math.round(options.width));
   const height = Math.max(1, Math.round(options.height));
-  const haloColor = options.theme === 'dark' ? '#0f1117' : '#fafaf9';
+  const haloColor = options.theme === 'dark' ? '#1e2126' : '#f9f5ec';
 
   const bgFragment = options.includeBackground
     ? buildSvgBackgroundFragment(width, height, options.background, options.theme)
@@ -285,11 +266,82 @@ export function exportPageToSvgString(options: ExportSvgOptions): string {
   for (const stroke of options.strokes) {
     if (stroke.textAnnotation) {
       const ann = stroke.textAnnotation;
+      const align = ann.align ?? 'center';
+      const anchor = align === 'left' ? 'start' : 'middle';
+      const baseline = align === 'left' ? 'text-before-edge' : 'central';
       const color = resolveStrokeDisplayColor(ann.color, options.theme);
       const haloWidth = Math.max(3, Math.round(ann.fontSize * 0.2));
-      strokeFragments.push(
-        `<text x="${ann.x.toFixed(1)}" y="${ann.y.toFixed(1)}" fill="${escapeXml(color)}" stroke="${haloColor}" stroke-width="${haloWidth}" stroke-linejoin="round" font-size="${ann.fontSize}" font-weight="600" text-anchor="middle" dominant-baseline="central" style="paint-order:stroke;font-family:'Segoe Print','KaiTi','STKaiti','PingFang SC',cursive,sans-serif">${escapeXml(ann.text)}</text>`,
-      );
+      const lines = ann.text.split(/\r?\n/);
+      const lineHeight = Math.max(14, ann.fontSize * 1.32);
+      const fontFamily =
+        align === 'left'
+          ? "'Inter','PingFang SC','Microsoft YaHei',sans-serif"
+          : "'Segoe Print','KaiTi','STKaiti','PingFang SC',cursive,sans-serif";
+      const startOffset = align === 'left' ? 0 : -((lines.length - 1) * lineHeight) / 2;
+
+      if (lines.length === 1) {
+        strokeFragments.push(
+          `<text x="${ann.x.toFixed(1)}" y="${ann.y.toFixed(1)}" fill="${escapeXml(color)}" stroke="${align === 'center' ? haloColor : 'none'}" stroke-width="${align === 'center' ? haloWidth : 0}" stroke-linejoin="round" font-size="${ann.fontSize}" font-weight="${align === 'left' ? '500' : '600'}" text-anchor="${anchor}" dominant-baseline="${baseline}" style="paint-order:stroke;font-family:${fontFamily}">${escapeXml(ann.text)}</text>`,
+        );
+      } else {
+        const tspans = lines
+          .map((line, i) => {
+            const dy = i === 0 ? startOffset : lineHeight;
+            return `<tspan x="${ann.x.toFixed(1)}" dy="${dy.toFixed(1)}">${escapeXml(line || ' ')}</tspan>`;
+          })
+          .join('');
+        strokeFragments.push(
+          `<text x="${ann.x.toFixed(1)}" y="${ann.y.toFixed(1)}" fill="${escapeXml(color)}" font-size="${ann.fontSize}" font-weight="${align === 'left' ? '500' : '600'}" text-anchor="${anchor}" dominant-baseline="${baseline}" style="font-family:${fontFamily}">${tspans}</text>`,
+        );
+      }
+      continue;
+    }
+
+    if (stroke.shape) {
+      const sh = stroke.shape;
+      const color = resolveStrokeDisplayColor(stroke.style.color, options.theme);
+      const sw = Math.max(1, stroke.style.size).toFixed(1);
+      const opacity = stroke.style.opacity.toFixed(2);
+      const fillAttr = sh.filled ? `fill="${escapeXml(color)}" fill-opacity="0.12"` : 'fill="none"';
+
+      if (sh.kind === 'rect') {
+        const rx = Math.min(sh.x, sh.x + sh.width);
+        const ry = Math.min(sh.y, sh.y + sh.height);
+        const rw = Math.abs(sh.width);
+        const rh = Math.abs(sh.height);
+        const cr = Math.min(4, rw * 0.15, rh * 0.15).toFixed(1);
+        strokeFragments.push(
+          `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="${cr}" ${fillAttr} stroke="${escapeXml(color)}" stroke-width="${sw}" stroke-opacity="${opacity}" stroke-linejoin="round" />`,
+        );
+      } else if (sh.kind === 'ellipse') {
+        const cx = sh.x + sh.width / 2;
+        const cy = sh.y + sh.height / 2;
+        const rx = Math.max(1, Math.abs(sh.width) / 2);
+        const ry = Math.max(1, Math.abs(sh.height) / 2);
+        strokeFragments.push(
+          `<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" ${fillAttr} stroke="${escapeXml(color)}" stroke-width="${sw}" stroke-opacity="${opacity}" />`,
+        );
+      } else {
+        const x1 = sh.x;
+        const y1 = sh.y;
+        const x2 = sh.x + sh.width;
+        const y2 = sh.y + sh.height;
+        strokeFragments.push(
+          `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${escapeXml(color)}" stroke-width="${sw}" stroke-opacity="${opacity}" stroke-linecap="round" />`,
+        );
+        if (sh.kind === 'arrow' && Math.hypot(sh.width, sh.height) >= 6) {
+          const angle = Math.atan2(y2 - y1, x2 - x1);
+          const headLen = Math.max(10, Math.min(28, stroke.style.size * 3.2));
+          const wingAngle = (27 * Math.PI) / 180;
+          const lx = x2 - headLen * Math.cos(angle - wingAngle);
+          const ly = y2 - headLen * Math.sin(angle - wingAngle);
+          const rx = x2 - headLen * Math.cos(angle + wingAngle);
+          const ry = y2 - headLen * Math.sin(angle + wingAngle);
+          strokeFragments.push(
+            `<path d="M ${lx.toFixed(1)} ${ly.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)} L ${rx.toFixed(1)} ${ry.toFixed(1)}" fill="none" stroke="${escapeXml(color)}" stroke-width="${sw}" stroke-opacity="${opacity}" stroke-linecap="round" stroke-linejoin="round" />`,
+          );
+        }
+      }
       continue;
     }
 
@@ -309,36 +361,18 @@ export function exportPageToSvgString(options: ExportSvgOptions): string {
     );
   }
 
-  const aiFragments: string[] = [];
-  if (options.aiOverlay) {
-    const overlayOpacity = Math.max(0, Math.min(1, options.aiOverlay.opacity ?? 0.92));
-    const inner: string[] = [];
-
-    for (const step of options.aiOverlay.tracePaths) {
-      const color = resolveStrokeDisplayColor(
-        step.color ?? options.aiOverlay.defaultColor,
-        options.theme,
-      );
-      inner.push(
-        `<path d="${escapeXml(step.d)}" fill="none" stroke="${escapeXml(color)}" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" />`,
-      );
-    }
-
-    for (const label of options.aiOverlay.traceLabels) {
-      const clamped = clampTraceLabelCoordinates(label.x, label.y, width, height);
-      const color = resolveStrokeDisplayColor(label.color, options.theme);
-      const haloWidth = Math.max(3, Math.round(label.fontSize * 0.22));
-      inner.push(
-        `<text x="${clamped.x.toFixed(1)}" y="${clamped.y.toFixed(1)}" fill="${escapeXml(color)}" stroke="${haloColor}" stroke-width="${haloWidth}" stroke-linejoin="round" font-size="${label.fontSize}" font-weight="600" text-anchor="middle" dominant-baseline="central" style="paint-order:stroke;font-family:'Segoe Print','KaiTi','STKaiti','PingFang SC',cursive,sans-serif">${escapeXml(label.text)}</text>`,
-      );
-    }
-
-    if (inner.length > 0) {
-      aiFragments.push(
-        `<g opacity="${overlayOpacity.toFixed(2)}">${inner.join('')}</g>`,
+  const imageFragments: string[] = [];
+  if (options.referenceImages && options.referenceImages.length > 0) {
+    for (const img of options.referenceImages) {
+      imageFragments.push(
+        `<image href="${escapeXml(img.dataUrl)}" x="${img.x.toFixed(1)}" y="${img.y.toFixed(1)}" width="${img.width.toFixed(1)}" height="${img.height.toFixed(1)}" opacity="${Math.max(0.05, Math.min(1, img.opacity)).toFixed(2)}" preserveAspectRatio="none" />`,
       );
     }
   }
+
+  const aiOverlaySvg = options.aiOverlay
+    ? buildAiOverlaySvgFragment(width, height, options.theme, haloColor, options.aiOverlay)
+    : '';
 
   const titleEl = options.title ? `<title>${escapeXml(options.title)}</title>` : '';
   const defsEl = bgFragment.defs ? `<defs>${bgFragment.defs}</defs>` : '';
@@ -348,8 +382,9 @@ export function exportPageToSvgString(options: ExportSvgOptions): string {
     titleEl,
     defsEl,
     bgFragment.elements,
+    imageFragments.length > 0 ? `<g id="tracemind-reference-images">${imageFragments.join('')}</g>` : '',
     `<g id="tracemind-strokes">${strokeFragments.join('')}</g>`,
-    aiFragments.join(''),
+    aiOverlaySvg,
     `</svg>`,
   ]
     .filter(Boolean)
@@ -442,12 +477,64 @@ export function parseWorkspaceBackupBundle(
       typeof rawPage.folderId === 'string' ? rawPage.folderId.trim() : '';
     const mappedFolderId = rawFolderId ? (folderIdMap.get(rawFolderId) ?? null) : null;
 
+    const rawRefs = Array.isArray(rawPage.referenceImages) ? rawPage.referenceImages : [];
+    const referenceImages: PageReferenceImage[] = [];
+    for (const item of rawRefs) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      if (
+        typeof obj.dataUrl === 'string' &&
+        obj.dataUrl.startsWith('data:image/') &&
+        typeof obj.x === 'number' &&
+        Number.isFinite(obj.x) &&
+        typeof obj.y === 'number' &&
+        Number.isFinite(obj.y) &&
+        typeof obj.width === 'number' &&
+        Number.isFinite(obj.width) &&
+        typeof obj.height === 'number' &&
+        Number.isFinite(obj.height)
+      ) {
+        referenceImages.push({
+          id: typeof obj.id === 'string' && obj.id ? obj.id : crypto.randomUUID(),
+          dataUrl: obj.dataUrl,
+          naturalWidth:
+            typeof obj.naturalWidth === 'number' && obj.naturalWidth > 0
+              ? obj.naturalWidth
+              : Math.round(obj.width),
+          naturalHeight:
+            typeof obj.naturalHeight === 'number' && obj.naturalHeight > 0
+              ? obj.naturalHeight
+              : Math.round(obj.height),
+          x: obj.x,
+          y: obj.y,
+          width: obj.width,
+          height: obj.height,
+          opacity:
+            typeof obj.opacity === 'number' && Number.isFinite(obj.opacity)
+              ? Math.max(0.05, Math.min(1, obj.opacity))
+              : 0.95,
+          ...(typeof obj.name === 'string' ? { name: obj.name } : {}),
+          importedAt:
+            typeof obj.importedAt === 'number' && Number.isFinite(obj.importedAt)
+              ? obj.importedAt
+              : now,
+        });
+      }
+    }
+
     const page: PageDocument = {
       id: newPageId,
       title: rawTitle,
       order: startingOrder + results.length,
       background,
       folderId: mappedFolderId,
+      ...(typeof rawPage.pageWidth === 'number' && rawPage.pageWidth >= 320
+        ? { pageWidth: Math.round(rawPage.pageWidth) }
+        : {}),
+      ...(typeof rawPage.pageHeight === 'number' && rawPage.pageHeight >= 320
+        ? { pageHeight: Math.round(rawPage.pageHeight) }
+        : {}),
+      ...(referenceImages.length > 0 ? { referenceImages } : {}),
       createdAt:
         typeof rawPage.createdAt === 'number' && Number.isFinite(rawPage.createdAt)
           ? rawPage.createdAt
@@ -522,6 +609,33 @@ export function parseWorkspaceBackupBundle(
         typeof rawBbox.maxX === 'number' &&
         typeof rawBbox.maxY === 'number';
 
+      const rawShape = st.shape as Record<string, unknown> | undefined;
+      const validShapeKind =
+        rawShape &&
+        (rawShape.kind === 'rect' ||
+          rawShape.kind === 'ellipse' ||
+          rawShape.kind === 'line' ||
+          rawShape.kind === 'arrow') &&
+        typeof rawShape.x === 'number' &&
+        Number.isFinite(rawShape.x) &&
+        typeof rawShape.y === 'number' &&
+        Number.isFinite(rawShape.y) &&
+        typeof rawShape.width === 'number' &&
+        Number.isFinite(rawShape.width) &&
+        typeof rawShape.height === 'number' &&
+        Number.isFinite(rawShape.height);
+
+      const parsedShape: CanvasShapeData | undefined = validShapeKind
+        ? {
+            kind: rawShape.kind as ShapeKind,
+            x: Number(rawShape.x),
+            y: Number(rawShape.y),
+            width: Number(rawShape.width),
+            height: Number(rawShape.height),
+            ...(typeof rawShape.filled === 'boolean' ? { filled: rawShape.filled } : {}),
+          }
+        : undefined;
+
       strokes.push({
         id: crypto.randomUUID(),
         pageId: newPageId,
@@ -539,6 +653,7 @@ export function parseWorkspaceBackupBundle(
           typeof st.createdAt === 'number' && Number.isFinite(st.createdAt)
             ? st.createdAt
             : now + strokes.length,
+        ...(parsedShape ? { shape: parsedShape } : {}),
         ...(hasValidText
           ? {
               textAnnotation: {
@@ -553,6 +668,9 @@ export function parseWorkspaceBackupBundle(
                   typeof rawAnn.color === 'string' && rawAnn.color.trim()
                     ? rawAnn.color.trim()
                     : color,
+                ...(rawAnn.align === 'left' || rawAnn.align === 'center'
+                  ? { align: rawAnn.align }
+                  : {}),
               },
             }
           : {}),

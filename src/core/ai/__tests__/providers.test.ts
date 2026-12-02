@@ -1,10 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_PROVIDERS,
   analyzeCanvasWithOpenAiCompatible,
+  clearAllStoredCredentials,
   createCustomProviderDescriptor,
   inferModelSupportsVision,
+  loadProviderConfig,
+  loadRememberApiKeysPref,
+  saveProviderFullConfig,
+  saveRememberApiKeysPref,
   validateApiKeyForProvider,
+  validateEndpointUrl,
 } from '../index.ts';
 
 describe('AI Provider Catalog & Validation', () => {
@@ -162,5 +168,89 @@ describe('AI Provider Catalog & Validation', () => {
     const ollamaHeaders = ollamaFetch.mock.calls[0]![1]?.headers as Record<string, string>;
     expect(ollamaHeaders.Authorization).toBeUndefined();
     expect(ollamaResult.provider).toBe('ollama');
+  });
+});
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key) => map.get(key) ?? null,
+    key: (index) => Array.from(map.keys())[index] ?? null,
+    removeItem: (key) => {
+      map.delete(key);
+    },
+    setItem: (key, value) => {
+      map.set(key, String(value));
+    },
+  };
+}
+
+describe('API Credential Privacy & Endpoint Security Hardening', () => {
+  const originalLocal = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalSession = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: createMemoryStorage(),
+    });
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      value: createMemoryStorage(),
+    });
+  });
+
+  afterEach(() => {
+    if (originalLocal) {
+      Object.defineProperty(globalThis, 'localStorage', originalLocal);
+    }
+    if (originalSession) {
+      Object.defineProperty(globalThis, 'sessionStorage', originalSession);
+    }
+  });
+
+  it('defaults API keys to sessionStorage, enforces HTTPS for remote endpoints, and wipes all keys cleanly', () => {
+    expect(loadRememberApiKeysPref()).toBe(false);
+
+    expect(
+      validateEndpointUrl('http://api.example.com/v1/chat/completions', 'openai-compatible').valid,
+    ).toBe(false);
+    expect(
+      validateEndpointUrl('http://127.0.0.1:11434/v1/chat/completions', 'openai-compatible').valid,
+    ).toBe(true);
+    expect(
+      validateEndpointUrl('http://192.168.1.42:8000/v1/chat/completions', 'openai-compatible').valid,
+    ).toBe(true);
+
+    saveProviderFullConfig({
+      provider: 'gemini',
+      rawKey: 'AIzaSyTestSessionOnly1234567890abcd',
+      rawModel: 'gemini-2.5-flash',
+    });
+    expect(loadProviderConfig('gemini').apiKey).toBe('AIzaSyTestSessionOnly1234567890abcd');
+    expect(globalThis.localStorage.getItem('tracemind.gemini.apiKey')).toBeNull();
+    expect(globalThis.sessionStorage.getItem('tracemind.ai.sessionKey.gemini')).toBe(
+      'AIzaSyTestSessionOnly1234567890abcd',
+    );
+
+    saveRememberApiKeysPref(true);
+    expect(globalThis.localStorage.getItem('tracemind.gemini.apiKey')).toBe(
+      'AIzaSyTestSessionOnly1234567890abcd',
+    );
+
+    saveRememberApiKeysPref(false);
+    expect(globalThis.localStorage.getItem('tracemind.gemini.apiKey')).toBeNull();
+    expect(loadProviderConfig('gemini').apiKey).toBe('AIzaSyTestSessionOnly1234567890abcd');
+
+    saveRememberApiKeysPref(true);
+    clearAllStoredCredentials();
+    expect(loadProviderConfig('gemini').apiKey).toBe('');
+    expect(globalThis.sessionStorage.getItem('tracemind.ai.sessionKey.gemini')).toBeNull();
+    expect(globalThis.localStorage.getItem('tracemind.ai.sessionKey.gemini')).toBeNull();
+    expect(globalThis.localStorage.getItem('tracemind.gemini.apiKey')).toBeNull();
   });
 });

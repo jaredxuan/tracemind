@@ -1,18 +1,28 @@
-import { Loader2, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Loader2, Sparkles, X } from 'lucide-react';
 import {
   ANALYSIS_MODE_META,
   ANALYSIS_MODE_ORDER,
 } from '../core/ai/index.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
+import { resolveActivePageSize } from '../store/canvasStoreHelpers.ts';
 import { SaveStatusIndicator } from './SaveStatusIndicator.tsx';
 
 export function AiScanBar() {
+  const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
+
   const strokes = useCanvasStore((s) => s.strokes);
+  const pages = useCanvasStore((s) => s.pages);
   const activePageId = useCanvasStore((s) => s.activePageId);
   const viewportSize = useCanvasStore((s) => s.viewportSize);
   const theme = useCanvasStore((s) => s.theme);
-  const includeTelemetryDigest = useCanvasStore((s) => s.includeTelemetryDigest);
+  const { pageWidth, pageHeight } = resolveActivePageSize(
+    pages,
+    activePageId,
+    viewportSize,
+  );
 
   const activeProviderLabel = useAiTraceStore((s) => s.activeProviderLabel);
   const model = useAiTraceStore((s) => s.model);
@@ -20,6 +30,7 @@ export function AiScanBar() {
   const isConfigured = useAiTraceStore((s) => s.isConfigured);
   const supportsVision = useAiTraceStore((s) => s.supportsVision);
   const scanStatus = useAiTraceStore((s) => s.scanStatus);
+  const sessionsByPage = useAiTraceStore((s) => s.sessionsByPage);
 
   const setAnalysisMode = useAiTraceStore((s) => s.setAnalysisMode);
   const openSettings = useAiTraceStore((s) => s.openSettings);
@@ -27,55 +38,117 @@ export function AiScanBar() {
   const cancelScan = useAiTraceStore((s) => s.cancelScan);
 
   const isScanning = scanStatus === 'scanning';
+  const hasActiveSession = Boolean(sessionsByPage[activePageId]);
   const modeMeta = ANALYSIS_MODE_META[analysisMode];
+
+  useEffect(() => {
+    if (!isModeMenuOpen) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setIsModeMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    return () => window.removeEventListener('pointerdown', handleOutside);
+  }, [isModeMenuOpen]);
 
   const handleScanClick = () => {
     if (isScanning) {
       cancelScan();
       return;
     }
+    const activePage = pages.find((p) => p.id === activePageId);
     void runScan({
       pageId: activePageId,
       strokes,
-      width: viewportSize.width,
-      height: viewportSize.height,
+      referenceImages: activePage?.referenceImages ?? [],
+      width: pageWidth,
+      height: pageHeight,
       theme,
-      includeTelemetryDigest,
+      intent: 'new-scan',
     });
   };
 
   return (
-    <div className="fixed top-4 right-4 z-30 flex flex-wrap justify-end items-center gap-2 max-w-[calc(100vw-2rem)]">
-      {/* AI Mode & Scan Action Capsule */}
-      <div className="flex items-center gap-1 p-1 rounded-2xl border border-zinc-200/90 bg-white/90 text-zinc-800 shadow-md shadow-zinc-900/5 backdrop-blur-xl transition-colors duration-200 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-100 dark:shadow-black/40">
-        {/* 3-Mode Segmented Switch (Default: 通用问答 leftmost) */}
-        <div
-          role="group"
-          aria-label="AI 推理模式"
-          className="flex items-center gap-0.5 bg-zinc-100 dark:bg-zinc-800/80 p-0.5 rounded-xl"
-        >
-          {ANALYSIS_MODE_ORDER.map((mode) => {
-            const meta = ANALYSIS_MODE_META[mode];
-            const active = analysisMode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                data-testid={`mode-${mode}`}
-                title={meta.label}
-                aria-pressed={active}
-                onClick={() => setAnalysisMode(mode)}
-                className={`px-2 py-1 rounded-[10px] text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-700 dark:text-white'
-                    : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
-                }`}
-              >
-                {meta.shortLabel}
-              </button>
-            );
-          })}
+    <div className="fixed top-3.5 right-3.5 z-30 flex items-center gap-1.5 max-w-[calc(100vw-2rem)]">
+      {/* Compact AI Mode & Scan Action Pill */}
+      <div className="flex items-center gap-0.5 p-1 rounded-full tm-glass transition-colors duration-200">
+        {/* Compact Mode Dropdown */}
+        <div ref={modeMenuRef} className="relative">
+          <button
+            type="button"
+            data-testid="ai-mode-trigger"
+            title={`推理模式：${modeMeta.label}`}
+            aria-expanded={isModeMenuOpen}
+            onClick={() => setIsModeMenuOpen((prev) => !prev)}
+            className="flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-medium tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)] transition-colors whitespace-nowrap"
+          >
+            <span>{modeMeta.shortLabel}</span>
+            <ChevronDown
+              className={`w-3 h-3 tm-subtle transition-transform ${
+                isModeMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {isModeMenuOpen && (
+            <div
+              role="menu"
+              aria-label="AI 推理模式"
+              className="absolute right-0 mt-2 w-36 rounded-2xl tm-glass p-1"
+            >
+              {ANALYSIS_MODE_ORDER.map((mode) => {
+                const meta = ANALYSIS_MODE_META[mode];
+                const active = analysisMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    data-testid={`mode-${mode}`}
+                    onClick={() => {
+                      setAnalysisMode(mode);
+                      setIsModeMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs transition-colors ${
+                      active
+                        ? 'tm-pill-active font-medium'
+                        : 'tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)]'
+                    }`}
+                  >
+                    <span>{meta.shortLabel}</span>
+                    {active && <Check className="w-3 h-3 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
+
+        <div className="w-px h-3.5 mx-0.5 bg-[var(--tm-border)]" />
+
+        {/* Quiet Model Status Trigger -> Opens Settings AI Tab */}
+        <button
+          type="button"
+          data-testid="model-status-pill"
+          title={`模型：${activeProviderLabel} · ${model}（${supportsVision ? '支持识图' : '纯文本'}）· 点击配置`}
+          onClick={() => openSettings(undefined, 'ai')}
+          className="flex items-center gap-1.5 h-7 px-2 rounded-full text-[11px] font-medium tm-muted hover:bg-[var(--tm-surface-subtle)] hover:text-[var(--tm-ink)] transition-colors"
+        >
+          <span
+            data-testid="api-key-indicator"
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              isConfigured ? 'bg-[var(--tm-studio)]' : 'bg-amber-600/80'
+            }`}
+          />
+          <span
+            data-testid="active-provider-badge"
+            className="hidden sm:inline max-w-20 truncate"
+          >
+            {activeProviderLabel}
+          </span>
+        </button>
 
         {/* AI Scan Primary Trigger */}
         <button
@@ -87,10 +160,10 @@ export function AiScanBar() {
               ? '点击取消本次 AI 扫描'
               : `使用 ${activeProviderLabel} · ${modeMeta.label} 扫描画布`
           }
-          className={`flex items-center gap-1.5 h-7 px-3 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
+          className={`flex items-center gap-1.5 h-7 px-3 rounded-full text-xs font-medium transition-all whitespace-nowrap ${
             isScanning
               ? 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
-              : 'bg-indigo-600 text-white hover:bg-indigo-500 shadow-xs'
+              : 'tm-pill-active hover:opacity-90'
           }`}
         >
           {isScanning ? (
@@ -102,43 +175,9 @@ export function AiScanBar() {
           ) : (
             <>
               <Sparkles className="w-3.5 h-3.5" />
-              <span>AI 扫描</span>
+              <span>{hasActiveSession ? '重扫全图' : 'AI 扫描'}</span>
             </>
           )}
-        </button>
-
-        {/* Lightweight Current Model Status Pill -> Opens Unified Settings Modal (Tab A) */}
-        <button
-          type="button"
-          data-testid="model-status-pill"
-          title={`当前模型：${activeProviderLabel} · ${model}（点击进入 AI 模型与接口设置）`}
-          onClick={() => openSettings(undefined, 'ai')}
-          className="flex items-center gap-1.5 h-7 px-2.5 rounded-xl text-[11px] font-medium text-zinc-700 bg-zinc-100/80 hover:bg-zinc-200/80 dark:text-zinc-200 dark:bg-zinc-800/80 dark:hover:bg-zinc-700/80 transition-colors max-w-44"
-        >
-          <span
-            data-testid="api-key-indicator"
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
-            }`}
-          />
-          <span
-            data-testid="active-provider-badge"
-            className="truncate"
-          >
-            {activeProviderLabel}
-          </span>
-          <span className="hidden xl:inline text-[10px] font-mono text-zinc-400 truncate max-w-20">
-            {model}
-          </span>
-          <span
-            className={`hidden sm:inline text-[9px] px-1 py-0.5 rounded font-medium shrink-0 ${
-              supportsVision
-                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-            }`}
-          >
-            {supportsVision ? '识图' : '文本'}
-          </span>
         </button>
       </div>
 

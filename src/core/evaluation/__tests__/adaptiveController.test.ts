@@ -1,18 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { computeMicroDrillSweepDurationMs } from '../../../components/TraceLayer.tsx';
 import { computeStrokeBoundingBox } from '../../canvas/eraser.ts';
 import type { Stroke, StrokePoint } from '../../canvas/types.ts';
 import { buildSocraticDemoPreset } from '../../demo/socraticDemoPreset.ts';
-import { compileTelemetryDigest, CognitiveProcessTracker } from '../../telemetry/processTracker.ts';
-import type { TraceLabelItem, TracePathStep } from '../../ai/types.ts';
+import type { TraceAnchorItem, TraceLabelItem, TracePathStep } from '../../ai/types.ts';
 import {
   computeStrokeDirectionAlignment,
   createHeadlessSvgGeometry,
   createInitialAdaptiveState,
   escalateAdaptiveTier,
-  evaluateAdaptiveFrictionChange,
   evaluateAdaptiveStrokeStep,
   extractReferenceSliceForDeviation,
-  mapTracePathsToGridCells,
   selectTraceForTier,
   setAdaptiveGuidanceMode,
   toggleAdaptiveMicroDrill,
@@ -135,7 +133,6 @@ describe('Adaptive Socratic Controller & Micro-Drill', () => {
       state,
       alignedStroke,
       SAMPLE_PATHS,
-      null,
       { now: 3000 },
     );
 
@@ -152,7 +149,7 @@ describe('Adaptive Socratic Controller & Micro-Drill', () => {
 
     // First deviated horizontal stroke far from vertical target line
     const off1 = makeLineStroke('u-bad-1', 120, 560, 260, 560, 2000);
-    const out1 = evaluateAdaptiveStrokeStep(state, off1, SAMPLE_PATHS, null, { now: 2100 });
+    const out1 = evaluateAdaptiveStrokeStep(state, off1, SAMPLE_PATHS, { now: 2100 });
     expect(out1.aligned).toBe(false);
     expect(out1.didEscalate).toBe(false);
     expect(out1.nextState.unlockedTier).toBe(1);
@@ -160,7 +157,7 @@ describe('Adaptive Socratic Controller & Micro-Drill', () => {
 
     // Second consecutive deviated stroke triggers Tier 1 -> Tier 2 auto-unlock
     const off2 = makeLineStroke('u-bad-2', 120, 590, 260, 590, 3000);
-    const out2 = evaluateAdaptiveStrokeStep(out1.nextState, off2, SAMPLE_PATHS, null, {
+    const out2 = evaluateAdaptiveStrokeStep(out1.nextState, off2, SAMPLE_PATHS, {
       now: 3100,
     });
     expect(out2.didEscalate).toBe(true);
@@ -179,53 +176,94 @@ describe('Adaptive Socratic Controller & Micro-Drill', () => {
     expect(dirCosine).not.toBeNull();
     expect(dirCosine!).toBeLessThan(0.2);
 
-    const out = evaluateAdaptiveStrokeStep(state, crossStroke, SAMPLE_PATHS, null, {
+    const out = evaluateAdaptiveStrokeStep(state, crossStroke, SAMPLE_PATHS, {
       now: 2500,
     });
     expect(out.aligned).toBe(false);
   });
 
-  it('auto-escalates tier when erase/undo friction hotzone triggers near guidance zone', () => {
+  it('supports anchor-only Socratic restraint and progressive tier unlock when tracePaths is empty', () => {
+    const anchors: readonly TraceAnchorItem[] = [
+      {
+        id: 'a1',
+        number: 1,
+        x: 400,
+        y: 380,
+        radius: 38,
+        title: '锚点 1',
+        detail: '先观察底边投影点',
+        stepIndex: 0,
+        tier: 1,
+      },
+      {
+        id: 'a2',
+        number: 2,
+        x: 400,
+        y: 250,
+        radius: 38,
+        title: '锚点 2',
+        detail: '顺竖直方向思考高线',
+        stepIndex: 1,
+        tier: 2,
+      },
+      {
+        id: 'a3',
+        number: 3,
+        x: 520,
+        y: 320,
+        radius: 38,
+        title: '锚点 3',
+        detail: '计算最终数值',
+        stepIndex: 2,
+        tier: 3,
+      },
+    ];
+
     const state = createInitialAdaptiveState('socratic');
-    const tracker = new CognitiveProcessTracker();
-    // Target guidance is around (400, 180..410) in 1280x720 -> cells D3..D6
-    const nearErase = makeLineStroke('er-1', 395, 360, 405, 395, 10_000);
-    tracker.recordErase([nearErase], 1280, 720, 11_000);
-    tracker.recordErase([nearErase], 1280, 720, 13_000);
-    const digest = tracker.compileDigest({ now: 14_000 });
-
-    const nextState = evaluateAdaptiveFrictionChange(state, digest, SAMPLE_PATHS, {
-      canvasWidth: 1280,
-      canvasHeight: 720,
-      now: 14_500,
+    // Drawing inside Tier 1 anchor spotlight keeps Tier 1 restrained (no spoiler)
+    const alignedStroke = makeLineStroke('u-anchor-ok', 390, 375, 412, 385, 2000);
+    const alignedOut = evaluateAdaptiveStrokeStep(state, alignedStroke, [], {
+      traceAnchors: anchors,
+      now: 2100,
     });
+    expect(alignedOut.aligned).toBe(true);
+    expect(alignedOut.didEscalate).toBe(false);
+    expect(alignedOut.nextState.unlockedTier).toBe(1);
+    expect(alignedOut.nextState.activeFeedback?.tone).toBe('restraint');
 
-    expect(nextState.unlockedTier).toBe(2);
-    expect(nextState.activeFeedback?.triggerReason).toBe('friction-hotzone');
-    expect(nextState.escalationHistory[0]?.reason).toBe('friction-hotzone');
-
-    // Calling again with unchanged digest must NOT spuriously jump Tier 2 -> Tier 3
-    const repeatState = evaluateAdaptiveFrictionChange(nextState, digest, SAMPLE_PATHS, {
-      canvasWidth: 1280,
-      canvasHeight: 720,
-      now: 15_000,
+    // Consecutive off-anchor strokes auto-unlock Tier 2 even with zero tracePaths
+    const miss1 = makeLineStroke('u-anchor-miss1', 920, 620, 980, 640, 2200);
+    const res1 = evaluateAdaptiveStrokeStep(alignedOut.nextState, miss1, [], {
+      traceAnchors: anchors,
+      now: 2300,
     });
-    expect(repeatState.unlockedTier).toBe(2);
+    expect(res1.didEscalate).toBe(false);
+    expect(res1.nextState.consecutiveDeviations).toBe(1);
+
+    const miss2 = makeLineStroke('u-anchor-miss2', 920, 650, 980, 660, 2400);
+    const res2 = evaluateAdaptiveStrokeStep(res1.nextState, miss2, [], {
+      traceAnchors: anchors,
+      now: 2500,
+    });
+    expect(res2.didEscalate).toBe(true);
+    expect(res2.nextState.unlockedTier).toBe(2);
+    expect(res2.nextState.escalationHistory[0]?.reason).toBe('repeated-deviation');
+
+    // Tier 1 display slice exposes only Tier 1 anchor and marks hasMoreTiers=true
+    const tier1AnchorSlice = selectTraceForTier([], [], 1, 'socratic', anchors);
+    expect(tier1AnchorSlice.visibleAnchors.map((a) => a.id)).toEqual(['a1']);
+    expect(tier1AnchorSlice.hasMoreTiers).toBe(true);
+    expect(tier1AnchorSlice.nextAvailableTier).toBe(2);
   });
 
-  it('ignores distant corner friction erases unrelated to target guidance cells', () => {
-    const state = createInitialAdaptiveState('socratic');
-    const tracker = new CognitiveProcessTracker();
-    const distantErase = makeLineStroke('er-far', 40, 40, 80, 50, 10_000);
-    tracker.recordErase([distantErase], 1280, 720, 11_000);
-    tracker.recordErase([distantErase], 1280, 720, 12_000);
-    const digest = compileTelemetryDigest(tracker.getSnapshot(), { now: 13_000 });
+  it('scales Micro-Drill 0.5x sweep duration dynamically relative to tracePlaybackSpeed', () => {
+    const durAt1x = computeMicroDrillSweepDurationMs(250, 1);
+    const durAt2x = computeMicroDrillSweepDurationMs(250, 2);
+    const durAtHalf = computeMicroDrillSweepDurationMs(250, 0.5);
 
-    const nextState = evaluateAdaptiveFrictionChange(state, digest, SAMPLE_PATHS, {
-      canvasWidth: 1280,
-      canvasHeight: 720,
-    });
-    expect(nextState.unlockedTier).toBe(1);
+    expect(durAt1x).toBe(1400);
+    expect(durAt2x).toBe(700);
+    expect(durAtHalf).toBe(2800);
   });
 
   it('supports manual tier escalation, clamp at Tier 3, and guidance mode switching', () => {
@@ -302,27 +340,16 @@ describe('Adaptive Socratic Controller & Micro-Drill', () => {
     expect(toggledOff.microDrillPathD).toBeNull();
   });
 
-  it('builds a valid keyless interactive Socratic demo preset with aligned telemetry and 3 tiers', () => {
+  it('builds a valid keyless interactive Socratic demo preset with 3-tier anchors and paths', () => {
     const scenario = buildSocraticDemoPreset('demo-page-1', 1280, 720, 100_000);
     expect(scenario.baselineStrokes.length).toBeGreaterThanOrEqual(4);
+    expect(scenario.scanResult.traceAnchors?.some((a) => a.tier === 1)).toBe(true);
+    expect(scenario.scanResult.traceAnchors?.some((a) => a.tier === 2)).toBe(true);
+    expect(scenario.scanResult.traceAnchors?.some((a) => a.tier === 3)).toBe(true);
     expect(scenario.scanResult.tracePaths.some((p) => p.tier === 1)).toBe(true);
     expect(scenario.scanResult.tracePaths.some((p) => p.tier === 2)).toBe(true);
     expect(scenario.scanResult.tracePaths.some((p) => p.tier === 3)).toBe(true);
     expect(scenario.scanResult.traceLabels.some((l) => l.tier === 1)).toBe(true);
     expect(scenario.scanResult.traceLabels.some((l) => l.tier === 3)).toBe(true);
-
-    // Simulated 4D telemetry compiles to real heat zones & non-empty digest
-    const digest = compileTelemetryDigest(scenario.telemetrySnapshot, { now: 100_000 });
-    expect(digest.hasAnomaly).toBe(true);
-    expect(digest.hotEraseUndoZones.length).toBeGreaterThan(0);
-    expect(digest.promptDigest.length).toBeGreaterThan(0);
-
-    // Hot erase zone overlaps guidance anchor grid zone
-    const tier1Cells = mapTracePathsToGridCells(
-      scenario.scanResult.tracePaths.filter((p) => p.tier === 1),
-      scenario.width,
-      scenario.height,
-    );
-    expect(tier1Cells.has(digest.hotEraseUndoZones[0]!.cell)).toBe(true);
   });
 });

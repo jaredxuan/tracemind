@@ -1,3 +1,7 @@
+import {
+  drawDecodedImagesToContext,
+  type DecodedDrawableImage,
+} from '../canvas/imageUtils.ts';
 import { drawStrokeToContext } from '../canvas/strokeRenderer.ts';
 import type { BoundingBox, Stroke, ThemeMode } from '../canvas/types.ts';
 
@@ -31,15 +35,18 @@ export interface GridMetrics {
   readonly cells: readonly GridCell[];
 }
 
+export interface GridFocusHighlight {
+  readonly bounds: BoundingBox;
+  readonly gridRangeLabel: string;
+}
+
 export interface CaptureGridSnapshotOptions {
   readonly width: number;
   readonly height: number;
   readonly strokes: readonly Stroke[];
+  readonly referenceImages?: readonly DecodedDrawableImage[];
   readonly theme: ThemeMode;
-  readonly focusHighlight?: {
-    readonly bounds: BoundingBox;
-    readonly gridRangeLabel: string;
-  };
+  readonly focusHighlight?: GridFocusHighlight;
 }
 
 export interface GridSnapshotResult {
@@ -109,17 +116,17 @@ export function drawReferenceRulerGrid(
 ): void {
   const { width, height, cellWidth, cellHeight, colTicks, rowTicks, cells } = metrics;
 
-  const paperFill = theme === 'dark' ? '#0f1117' : '#fafaf9';
+  const paperFill = theme === 'dark' ? '#1e2126' : '#f9f5ec';
   const minorGridStroke =
-    theme === 'dark' ? 'rgba(129, 140, 248, 0.22)' : 'rgba(79, 70, 229, 0.18)';
+    theme === 'dark' ? 'rgba(129, 158, 145, 0.20)' : 'rgba(71, 98, 87, 0.16)';
   const centerAxisStroke =
-    theme === 'dark' ? 'rgba(129, 140, 248, 0.4)' : 'rgba(79, 70, 229, 0.34)';
+    theme === 'dark' ? 'rgba(129, 158, 145, 0.36)' : 'rgba(71, 98, 87, 0.30)';
   const cellTextColor =
-    theme === 'dark' ? 'rgba(165, 180, 252, 0.36)' : 'rgba(67, 56, 202, 0.32)';
+    theme === 'dark' ? 'rgba(234, 230, 223, 0.28)' : 'rgba(34, 32, 29, 0.28)';
   const rulerTextColor =
-    theme === 'dark' ? 'rgba(199, 210, 254, 0.65)' : 'rgba(55, 48, 163, 0.62)';
+    theme === 'dark' ? 'rgba(234, 230, 223, 0.56)' : 'rgba(34, 32, 29, 0.56)';
   const badgeBg =
-    theme === 'dark' ? 'rgba(15, 17, 23, 0.85)' : 'rgba(250, 250, 249, 0.88)';
+    theme === 'dark' ? 'rgba(30, 33, 38, 0.88)' : 'rgba(249, 245, 236, 0.88)';
 
   ctx.save();
 
@@ -210,7 +217,19 @@ export function captureGridSnapshot(options: CaptureGridSnapshotOptions): GridSn
     throw new Error('无法创建离屏 2D 渲染上下文');
   }
 
-  drawReferenceRulerGrid(ctx, metrics, options.theme);
+  const hasRefImages = Boolean(
+    options.referenceImages && options.referenceImages.length > 0,
+  );
+  if (hasRefImages && options.referenceImages) {
+    ctx.fillStyle = options.theme === 'dark' ? '#1e2126' : '#f9f5ec';
+    ctx.fillRect(0, 0, metrics.width, metrics.height);
+    drawDecodedImagesToContext(ctx, options.referenceImages);
+    drawReferenceRulerGrid(ctx, metrics, options.theme, {
+      transparentBackground: true,
+    });
+  } else {
+    drawReferenceRulerGrid(ctx, metrics, options.theme);
+  }
 
   for (const stroke of options.strokes) {
     drawStrokeToContext(ctx, stroke, options.theme);

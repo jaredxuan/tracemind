@@ -111,4 +111,50 @@ describe('convertTraceToCanvasStrokes & AddStrokesCommand', () => {
     expect(converted[1]?.textAnnotation?.x).toBe(24);
     expect(converted[1]?.textAnnotation?.y).toBe(20);
   });
+
+  it('commits traceAnchors even when traceLabels are also present and clamps anchor notes cleanly', () => {
+    const converted = convertTraceToCanvasStrokes({
+      pageId: 'page-anchors',
+      tracePaths: [],
+      traceLabels: [
+        {
+          id: 'l-angle',
+          text: '90°',
+          x: 240,
+          y: 160,
+          color: '#0284c7',
+          fontSize: 18,
+          stepIndex: 0,
+        },
+      ],
+      traceAnchors: [
+        {
+          id: 'a1',
+          number: 1,
+          x: 980,
+          y: 120,
+          radius: 36,
+          title: '检查直角垂足定位',
+          detail: '确保垂足落在线段上',
+          color: '#0284c7',
+          stepIndex: 0,
+        },
+      ],
+      snapshotWidth: 1000,
+      snapshotHeight: 800,
+      viewportWidth: 1000,
+      viewportHeight: 800,
+      preserveCoordinateScale: true,
+      defaultColor: '#0284c7',
+    });
+
+    const texts = converted.map((s) => s.textAnnotation?.text);
+    expect(texts).toContain('90°');
+    expect(texts).toContain('① 检查直角垂足定位');
+    const anchorNote = converted.find((s) =>
+      s.textAnnotation?.text.includes('① 检查直角垂足定位'),
+    );
+    expect(anchorNote).toBeDefined();
+    expect(anchorNote!.bbox.maxX).toBeLessThanOrEqual(1000);
+  });
 });

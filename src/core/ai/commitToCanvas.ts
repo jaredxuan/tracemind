@@ -1,15 +1,17 @@
 import { computeStrokeBoundingBox } from '../canvas/eraser.ts';
+import { getTextAnnotationBounds } from '../canvas/objects.ts';
 import type { Stroke, StrokePoint } from '../canvas/types.ts';
 import {
   sampleSvgReferencePaths,
   type SvgGeometryLike,
 } from '../evaluation/traceScorer.ts';
-import type { TraceLabelItem, TracePathStep } from './types.ts';
+import type { TraceAnchorItem, TraceLabelItem, TracePathStep } from './types.ts';
 
 export interface ConvertTraceToStrokesOptions {
   readonly pageId: string;
   readonly tracePaths: readonly TracePathStep[];
   readonly traceLabels: readonly TraceLabelItem[];
+  readonly traceAnchors?: readonly TraceAnchorItem[];
   readonly snapshotWidth: number;
   readonly snapshotHeight: number;
   readonly viewportWidth: number;
@@ -177,6 +179,60 @@ export function convertTraceToCanvasStrokes(
       },
     });
     seq += 1;
+  }
+
+  if (options.traceAnchors && options.traceAnchors.length > 0) {
+    const circledNumbers = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'];
+    const fontScale = Math.min(scaleX, scaleY);
+    const fontSize = Math.max(12, Math.round(15 * (Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1)));
+
+    for (const anchor of options.traceAnchors) {
+      // Skip auto-synthesized anchors only when they merely mirror a standalone traceLabel at the same spot
+      const isRedundantSynthLabel =
+        anchor.id.startsWith('anchor-synth-') &&
+        options.tracePaths.length === 0 &&
+        options.traceLabels.some(
+          (lbl) =>
+            lbl.text.trim() === anchor.title.trim() &&
+            Math.hypot((lbl.x - anchor.x) * scaleX, (lbl.y - anchor.y) * scaleY) <= 6,
+        );
+      if (isRedundantSynthLabel) {
+        continue;
+      }
+
+      const badge = circledNumbers[anchor.number - 1] ?? `(${anchor.number})`;
+      const noteText = `${badge} ${anchor.title}`;
+      const { halfWidth, halfHeight } = estimateTextLabelHalfExtents(noteText, fontSize);
+      const rawX = anchor.x * scaleX;
+      const rawY = anchor.y * scaleY;
+      const maxLeftX = Math.max(16, targetW - halfWidth * 2 - 12);
+      const maxTopY = Math.max(16, targetH - halfHeight * 2 - 8);
+      const cx = Math.max(16, Math.min(maxLeftX, rawX));
+      const cy = Math.max(16, Math.min(maxTopY, rawY));
+      const color = anchor.color ?? options.defaultColor;
+      const textAnnotation = {
+        text: noteText,
+        x: cx,
+        y: cy,
+        fontSize,
+        color,
+        align: 'left' as const,
+      };
+
+      committed.push({
+        id: crypto.randomUUID(),
+        pageId: options.pageId,
+        points: [
+          { x: cx, y: cy + halfHeight, pressure: 0.5, t: 0 },
+          { x: cx + halfWidth * 2, y: cy + halfHeight, pressure: 0.5, t: 8 },
+        ],
+        style: { tool: 'pen', color, size: Math.max(8, halfHeight), opacity: 1 },
+        bbox: getTextAnnotationBounds(textAnnotation),
+        createdAt: baseTimestamp + seq,
+        textAnnotation,
+      });
+      seq += 1;
+    }
   }
 
   return committed;

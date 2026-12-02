@@ -43,6 +43,7 @@ describe('testAiProviderConnection', () => {
     expect(res.ok).toBe(true);
     const [url, init] = geminiFetch.mock.calls[0]!;
     expect(String(url)).toContain('/models/gemini-2.5-flash:generateContent');
+    expect(String(url)).not.toContain('key=');
     expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe(
       'AIzaTestPlaceholderKey_000000000000000000',
     );

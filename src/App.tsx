@@ -2,11 +2,9 @@ import { useEffect } from 'react';
 import { AiPromptBar } from './components/AiPromptBar.tsx';
 import { AiScanBar } from './components/AiScanBar.tsx';
 import { CanvasViewport } from './components/CanvasViewport.tsx';
+import { EmptyCanvasHint } from './components/EmptyCanvasHint.tsx';
 import { FloatingToolbar } from './components/FloatingToolbar.tsx';
-import {
-  FrictionHeatmapLayer,
-  FrictionHeatmapToggle,
-} from './components/FrictionHeatmapLayer.tsx';
+import { PageImagePill } from './components/PageImagePill.tsx';
 import { PageSwitcher } from './components/PageSwitcher.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { TraceControlPanel } from './components/TraceControlPanel.tsx';
@@ -26,26 +24,26 @@ export function App() {
 
   if (!isHydrated) {
     return (
-      <main className="w-screen h-screen flex items-center justify-center bg-stone-50 text-zinc-500 dark:bg-[#0f1117] dark:text-zinc-400">
+      <main className="w-screen h-screen flex items-center justify-center bg-[var(--tm-desk)] text-[var(--tm-ink-muted)]">
         <div className="flex items-center gap-2.5 text-sm font-medium">
-          <span className="w-2.5 h-2.5 rounded-full bg-indigo-500 animate-pulse" />
-          <span>正在恢复 TraceMind 画板...</span>
+          <span className="w-2 h-2 rounded-full bg-current opacity-50 animate-pulse" />
+          <span>正在恢复画板…</span>
         </div>
       </main>
     );
   }
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-stone-50 dark:bg-[#0f1117]">
+    <main className="relative w-screen h-screen overflow-hidden bg-[var(--tm-desk)] text-[var(--tm-ink)]">
       <CanvasViewport />
-      <FrictionHeatmapLayer />
       <TraceLayer />
+      <EmptyCanvasHint />
       <PageSwitcher />
       <TraceEvaluationHud />
       <AiScanBar />
       <TraceControlPanel />
       <ZoomControlCapsule />
-      <FrictionHeatmapToggle />
+      <PageImagePill />
 
       {/* Unified Centered Bottom Dock: Persistent AI Prompt Bar + Floating Drawing Toolbar */}
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 w-full max-w-[95vw] pointer-events-none">

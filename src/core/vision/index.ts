@@ -7,6 +7,7 @@ export {
   drawReferenceRulerGrid,
   type CaptureGridSnapshotOptions,
   type GridCell,
+  type GridFocusHighlight,
   type GridMetrics,
   type GridSnapshotResult,
   type GridTick,
@@ -14,6 +15,7 @@ export {
 export {
   buildStrokeGeometrySummary,
   classifyStrokeShape,
+  computeCanvasAnchorContext,
   mapPointToGridCell,
   simplifyPolylineRDP,
   type BuildStrokeSummaryOptions,
@@ -31,7 +33,6 @@ export {
   computeFocusPopoverPosition,
   computeLassoBoundingBox,
   computeLassoPathLength,
-  extractLocalTelemetryDigest,
   mapBoundsToGridCells,
   type InkFocusLassoOptions,
   type InkFocusPopoverPosition,

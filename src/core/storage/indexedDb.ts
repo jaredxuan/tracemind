@@ -1,11 +1,13 @@
 import {
   DB_NAME,
+  DB_VERSION,
   INDEX_FOLDERS_BY_ORDER,
   INDEX_PAGES_BY_ORDER,
   INDEX_STROKES_BY_PAGE_ID,
   STORE_FOLDERS,
   STORE_META,
   STORE_PAGES,
+  STORE_SESSIONS,
   STORE_STROKES,
 } from './schema.ts';
 
@@ -75,8 +77,7 @@ export function openTraceMindDatabase(
     };
 
     try {
-      // Open without forcing a higher version so legacy v1 tabs never block new tabs
-      request = idb.open(DB_NAME);
+      request = idb.open(DB_NAME, DB_VERSION);
     } catch (error) {
       finishReject(new StorageUnavailableError('Failed to open IndexedDB.', { cause: error }));
       return;
@@ -102,6 +103,10 @@ export function openTraceMindDatabase(
 
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'key' });
+      }
+
+      if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
+        db.createObjectStore(STORE_SESSIONS, { keyPath: 'pageId' });
       }
     };
 

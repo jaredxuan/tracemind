@@ -129,7 +129,7 @@ export function hitTestStroke(
   eraserEnd: Point,
   eraserRadius: number,
 ): boolean {
-  if (stroke.points.length === 0) {
+  if (stroke.points.length === 0 && !stroke.shape && !stroke.textAnnotation) {
     return false;
   }
 
@@ -145,7 +145,79 @@ export function hitTestStroke(
     return false;
   }
 
+  if (stroke.textAnnotation) {
+    return true;
+  }
+
   const hitRadiusSq = effectiveRadius * effectiveRadius;
+
+  if (stroke.shape) {
+    const s = stroke.shape;
+    if (s.kind === 'line' || s.kind === 'arrow') {
+      return (
+        segmentToSegmentDistanceSq(
+          s.x,
+          s.y,
+          s.x + s.width,
+          s.y + s.height,
+          eraserStart.x,
+          eraserStart.y,
+          eraserEnd.x,
+          eraserEnd.y,
+        ) <= hitRadiusSq
+      );
+    }
+
+    const minX = Math.min(s.x, s.x + s.width);
+    const maxX = Math.max(s.x, s.x + s.width);
+    const minY = Math.min(s.y, s.y + s.height);
+    const maxY = Math.max(s.y, s.y + s.height);
+
+    if (s.filled) {
+      return true;
+    }
+
+    if (s.kind === 'rect') {
+      const edges: ReadonlyArray<readonly [number, number, number, number]> = [
+        [minX, minY, maxX, minY],
+        [maxX, minY, maxX, maxY],
+        [maxX, maxY, minX, maxY],
+        [minX, maxY, minX, minY],
+      ];
+      return edges.some(
+        ([x1, y1, x2, y2]) =>
+          segmentToSegmentDistanceSq(x1, y1, x2, y2, eraserStart.x, eraserStart.y, eraserEnd.x, eraserEnd.y) <=
+          hitRadiusSq,
+      );
+    }
+
+    // Ellipse perimeter test
+    const cx = minX + (maxX - minX) / 2;
+    const cy = minY + (maxY - minY) / 2;
+    const rx = Math.max(2, (maxX - minX) / 2);
+    const ry = Math.max(2, (maxY - minY) / 2);
+    const steps = 20;
+    for (let i = 0; i < steps; i += 1) {
+      const t1 = (i / steps) * Math.PI * 2;
+      const t2 = ((i + 1) / steps) * Math.PI * 2;
+      if (
+        segmentToSegmentDistanceSq(
+          cx + rx * Math.cos(t1),
+          cy + ry * Math.sin(t1),
+          cx + rx * Math.cos(t2),
+          cy + ry * Math.sin(t2),
+          eraserStart.x,
+          eraserStart.y,
+          eraserEnd.x,
+          eraserEnd.y,
+        ) <= hitRadiusSq
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   const first = stroke.points[0];
   if (!first) {
     return false;

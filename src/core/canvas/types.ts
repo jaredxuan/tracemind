@@ -1,7 +1,8 @@
 export type PointerKind = 'pen' | 'mouse' | 'touch';
 
 export type StrokeTool = 'pen' | 'highlighter';
-export type DrawTool = StrokeTool | 'eraser';
+export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow';
+export type DrawTool = StrokeTool | ShapeKind | 'select' | 'text' | 'eraser';
 
 export type ThemeMode = 'light' | 'dark';
 export type PaperBackground = 'blank' | 'dots' | 'grid' | 'ruled';
@@ -32,12 +33,25 @@ export interface StrokeStyle {
   readonly opacity: number;
 }
 
+export interface CanvasShapeData {
+  readonly kind: ShapeKind;
+  readonly x: number;
+  readonly y: number;
+  /** Signed delta for `line` / `arrow` (x2 = x + width), non-negative extent for `rect` / `ellipse`. */
+  readonly width: number;
+  /** Signed delta for `line` / `arrow` (y2 = y + height), non-negative extent for `rect` / `ellipse`. */
+  readonly height: number;
+  readonly filled?: boolean;
+}
+
 export interface TextAnnotationData {
   readonly text: string;
   readonly x: number;
   readonly y: number;
   readonly fontSize: number;
   readonly color: string;
+  /** Default `'center'` preserves AI label alignment; interactive canvas text boxes use `'left'`. */
+  readonly align?: 'left' | 'center';
 }
 
 export interface Stroke {
@@ -47,6 +61,7 @@ export interface Stroke {
   readonly style: StrokeStyle;
   readonly bbox: BoundingBox;
   readonly createdAt: number;
+  readonly shape?: CanvasShapeData;
   readonly textAnnotation?: TextAnnotationData;
 }
 
@@ -59,12 +74,43 @@ export interface FolderDocument {
   readonly updatedAt: number;
 }
 
+export const DEFAULT_CANONICAL_PAGE_WIDTH = 1280;
+export const DEFAULT_CANONICAL_PAGE_HEIGHT = 720;
+
+export type PagePaperPreset = 'board-16x9' | 'standard-16x10' | 'a4-portrait';
+
+export const PAGE_PAPER_PRESETS: Record<
+  PagePaperPreset,
+  { readonly width: number; readonly height: number; readonly label: string }
+> = {
+  'board-16x9': { width: 1280, height: 720, label: '宽屏板书 (1280×720)' },
+  'standard-16x10': { width: 1440, height: 900, label: '标准宽幅 (1440×900)' },
+  'a4-portrait': { width: 1000, height: 1414, label: 'A4 竖版笔记 (1000×1414)' },
+};
+
+export interface PageReferenceImage {
+  readonly id: string;
+  readonly dataUrl: string;
+  readonly naturalWidth: number;
+  readonly naturalHeight: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly opacity: number;
+  readonly name?: string;
+  readonly importedAt: number;
+}
+
 export interface PageDocument {
   readonly id: string;
   readonly title: string;
   readonly order: number;
   readonly background: PaperBackground;
   readonly folderId?: string | null;
+  readonly pageWidth?: number;
+  readonly pageHeight?: number;
+  readonly referenceImages?: readonly PageReferenceImage[];
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -73,6 +119,7 @@ export interface ToolSizes {
   readonly pen: number;
   readonly highlighter: number;
   readonly eraser: number;
+  readonly shape?: number;
 }
 
 export interface RawPointerSample {

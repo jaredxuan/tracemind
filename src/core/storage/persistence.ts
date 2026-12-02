@@ -1,5 +1,7 @@
 import type { StorageDelta } from '../canvas/history.ts';
 import {
+  DEFAULT_CANONICAL_PAGE_HEIGHT,
+  DEFAULT_CANONICAL_PAGE_WIDTH,
   DEFAULT_TOOL_SIZES,
   HIGHLIGHTER_PALETTE,
   LIGHT_INK_PALETTE,
@@ -20,8 +22,10 @@ import {
   STORE_FOLDERS,
   STORE_META,
   STORE_PAGES,
+  STORE_SESSIONS,
   STORE_STROKES,
   type MetaRecord,
+  type PersistedTraceSessionRecord,
   type WorkspacePreferences,
 } from './schema.ts';
 
@@ -31,6 +35,7 @@ export interface LoadedWorkspace {
   readonly activePageId: string;
   readonly strokes: Stroke[];
   readonly preferences: WorkspacePreferences;
+  readonly traceSessions: PersistedTraceSessionRecord[];
 }
 
 export function createDefaultPreferences(activePageId: string | null = null): WorkspacePreferences {
@@ -46,7 +51,7 @@ export function createDefaultPreferences(activePageId: string | null = null): Wo
     strokeSmoothing: 0.5,
     confirmBeforeClear: true,
     defaultNewPageBackground: 'inherit',
-    includeTelemetryDigest: true,
+    rememberApiKeysInLocalStorage: false,
   };
 }
 
@@ -70,6 +75,8 @@ export function createDefaultPage(
   title = `第 ${order + 1} 页`,
   background: PaperBackground = 'dots',
   folderId: string | null = null,
+  pageWidth = DEFAULT_CANONICAL_PAGE_WIDTH,
+  pageHeight = DEFAULT_CANONICAL_PAGE_HEIGHT,
 ): PageDocument {
   const now = Date.now();
   return {
@@ -78,6 +85,8 @@ export function createDefaultPage(
     order,
     background,
     folderId,
+    pageWidth,
+    pageHeight,
     createdAt: now,
     updatedAt: now,
   };
@@ -114,6 +123,10 @@ export class WorkspaceRepository {
     return db.objectStoreNames.contains(STORE_FOLDERS);
   }
 
+  private hasDedicatedSessionsStore(db: IDBDatabase): boolean {
+    return db.objectStoreNames.contains(STORE_SESSIONS);
+  }
+
   private async readAllFoldersFromTx(
     db: IDBDatabase,
     tx: IDBTransaction,
@@ -134,15 +147,19 @@ export class WorkspaceRepository {
   async loadWorkspace(): Promise<LoadedWorkspace> {
     const db = await this.getDb();
     const hasFoldersStore = this.hasDedicatedFoldersStore(db);
-    const storeNames = hasFoldersStore
-      ? [STORE_PAGES, STORE_FOLDERS, STORE_META]
-      : [STORE_PAGES, STORE_META];
+    const hasSessionsStore = this.hasDedicatedSessionsStore(db);
+    const storeNames = [
+      STORE_PAGES,
+      STORE_META,
+      ...(hasFoldersStore ? [STORE_FOLDERS] : []),
+      ...(hasSessionsStore ? [STORE_SESSIONS] : []),
+    ];
 
     const readTx = db.transaction(storeNames, 'readonly');
     const pagesStore = readTx.objectStore(STORE_PAGES);
     const metaStore = readTx.objectStore(STORE_META);
 
-    const [rawPages, rawFolders, metaPref] = await Promise.all([
+    const [rawPages, rawFolders, metaPref, rawSessions] = await Promise.all([
       requestToPromise(pagesStore.getAll() as IDBRequest<PageDocument[]>),
       this.readAllFoldersFromTx(db, readTx),
       requestToPromise(
@@ -150,6 +167,13 @@ export class WorkspaceRepository {
           MetaRecord<WorkspacePreferences> | undefined
         >,
       ),
+      hasSessionsStore
+        ? requestToPromise(
+            readTx.objectStore(STORE_SESSIONS).getAll() as IDBRequest<
+              PersistedTraceSessionRecord[]
+            >,
+          )
+        : Promise.resolve([] as PersistedTraceSessionRecord[]),
     ]);
     await transactionDone(readTx);
 
@@ -200,6 +224,16 @@ export class WorkspaceRepository {
       await this.savePreferences(preferences);
     }
 
+    const validPageIds = new Set(pages.map((p) => p.id));
+    const traceSessions = rawSessions.filter(
+      (rec) =>
+        rec &&
+        typeof rec.pageId === 'string' &&
+        validPageIds.has(rec.pageId) &&
+        rec.result &&
+        typeof rec.result.diagnosis === 'string',
+    );
+
     const strokes = await this.loadPageStrokes(resolvedActivePageId);
 
     return {
@@ -208,6 +242,7 @@ export class WorkspaceRepository {
       activePageId: resolvedActivePageId,
       strokes,
       preferences,
+      traceSessions,
     };
   }
 
@@ -384,8 +419,15 @@ export class WorkspaceRepository {
 
   async deletePageAndStrokes(pageId: string): Promise<void> {
     const db = await this.getDb();
-    const tx = db.transaction([STORE_PAGES, STORE_STROKES], 'readwrite');
+    const hasSessionsStore = this.hasDedicatedSessionsStore(db);
+    const storeNames = hasSessionsStore
+      ? [STORE_PAGES, STORE_STROKES, STORE_SESSIONS]
+      : [STORE_PAGES, STORE_STROKES];
+    const tx = db.transaction(storeNames, 'readwrite');
     tx.objectStore(STORE_PAGES).delete(pageId);
+    if (hasSessionsStore) {
+      tx.objectStore(STORE_SESSIONS).delete(pageId);
+    }
 
     const strokesStore = tx.objectStore(STORE_STROKES);
     const index = strokesStore.index(INDEX_STROKES_BY_PAGE_ID);
@@ -411,6 +453,45 @@ export class WorkspaceRepository {
     await transactionDone(tx);
   }
 
+  async loadAllTraceSessions(): Promise<PersistedTraceSessionRecord[]> {
+    const db = await this.getDb();
+    if (!this.hasDedicatedSessionsStore(db)) {
+      return [];
+    }
+    const tx = db.transaction(STORE_SESSIONS, 'readonly');
+    const records = await requestToPromise(
+      tx.objectStore(STORE_SESSIONS).getAll() as IDBRequest<PersistedTraceSessionRecord[]>,
+    );
+    await transactionDone(tx);
+    return records.filter(
+      (rec) =>
+        rec &&
+        typeof rec.pageId === 'string' &&
+        rec.result &&
+        typeof rec.result.diagnosis === 'string',
+    );
+  }
+
+  async saveTraceSession(record: PersistedTraceSessionRecord): Promise<void> {
+    const db = await this.getDb();
+    if (!this.hasDedicatedSessionsStore(db)) {
+      return;
+    }
+    const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+    tx.objectStore(STORE_SESSIONS).put(record);
+    await transactionDone(tx);
+  }
+
+  async deleteTraceSession(pageId: string): Promise<void> {
+    const db = await this.getDb();
+    if (!this.hasDedicatedSessionsStore(db)) {
+      return;
+    }
+    const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+    tx.objectStore(STORE_SESSIONS).delete(pageId);
+    await transactionDone(tx);
+  }
+
   async savePreferences(preferences: WorkspacePreferences): Promise<void> {
     const db = await this.getDb();
     const tx = db.transaction(STORE_META, 'readwrite');
@@ -432,6 +513,15 @@ export class WorkspaceRepository {
   }
 }
 
+let sharedWorkspaceRepository: WorkspaceRepository | null = null;
+
 export function createWorkspaceRepository(factory?: IDBFactory): WorkspaceRepository {
   return new WorkspaceRepository(factory);
+}
+
+export function getSharedWorkspaceRepository(): WorkspaceRepository {
+  if (!sharedWorkspaceRepository) {
+    sharedWorkspaceRepository = createWorkspaceRepository();
+  }
+  return sharedWorkspaceRepository;
 }

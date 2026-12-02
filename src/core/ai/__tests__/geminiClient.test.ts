@@ -173,7 +173,7 @@ describe('analyzeCanvasWithGemini', () => {
     ).rejects.toMatchObject({ code: 'MISSING_API_KEY' });
   });
 
-  it('calls default gemini-3.8-flash endpoint with strict JSON schema and parses response', async () => {
+  it('calls default gemini-2.5-flash endpoint via x-goog-api-key header without exposing ?key= in URL', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -208,8 +208,12 @@ describe('analyzeCanvasWithGemini', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [calledUrl, init] = fetchMock.mock.calls[0]!;
     expect(String(calledUrl)).toContain(`/models/${DEFAULT_GEMINI_MODEL}:generateContent`);
+    expect(String(calledUrl)).not.toContain('key=');
+    expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe(
+      'AIzaTestPlaceholderKey_000000000000000000',
+    );
     expect(init?.method).toBe('POST');
-    expect(result.model).toBe('gemini-3.8-flash');
+    expect(result.model).toBe('gemini-2.5-flash');
     expect(result.tracePaths[0]?.d).toBe('M 150 200 L 550 400');
   });
 
@@ -263,29 +267,56 @@ describe('analyzeCanvasWithGemini', () => {
     ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
   });
 
-  it('injects non-empty process telemetry digest into Gemini request instructions and omits when empty', () => {
-    const withDigest = buildGeminiRequestBody(
+  it('injects Socratic anchor tier instructions and landmark context into Gemini requests cleanly', () => {
+    const withContext = buildGeminiRequestBody(
       SAMPLE_SNAPSHOT,
-      'qa-annotate',
+      'stem-solver',
       '帮我检查哪里画歪了',
-      '认知摩擦摘要：高频涂改热区 C4(擦除3次)、思考停顿 D5(4.2s)',
+      'socratic',
+      'Occupied Cells: C4, D5',
+      true,
     );
-    const partsWithDigest = (
-      (withDigest.contents as Array<{ parts: Array<{ text?: string }> }>)[0]!.parts[0]!.text ?? ''
-    );
-    expect(partsWithDigest).toContain('PROCESS TELEMETRY CONTEXT');
-    expect(partsWithDigest).toContain('高频涂改热区 C4(擦除3次)');
-    expect(partsWithDigest).toContain('Prioritize inspecting and resolving');
+    const promptText =
+      ((withContext.contents as Array<{ parts: Array<{ text?: string }> }>)[0]!.parts[0]!.text ?? '');
+    expect(promptText).toContain('SOCRATIC 3-TIER SCAFFOLDING PROTOCOL');
+    expect(promptText).toContain('traceAnchors');
+    expect(promptText).toContain('Occupied Cells: C4, D5');
+    expect(promptText).toContain('imported screenshot/reference photo(s)');
+    expect(promptText).not.toContain('PROCESS TELEMETRY CONTEXT');
+  });
 
-    const withoutDigest = buildGeminiRequestBody(
+  it('builds alternating multi-turn contents with previous diagnosis and anchors in follow-up mode', () => {
+    const body = buildGeminiRequestBody(
       SAMPLE_SNAPSHOT,
-      'qa-annotate',
-      '帮我检查',
-      '   ',
+      'stem-solver',
+      '第 ② 步为什么垂直？',
+      'socratic',
+      undefined,
+      false,
+      {
+        previousDiagnosis: '过 A 向 BC 作垂线 AH',
+        anchorsSummary: '- ① 顶点 A [坐标 (400,120)]',
+        history: [
+          { id: 'u1', role: 'user', text: '第一轮追问', createdAt: 1 },
+          { id: 'a1', role: 'assistant', text: '第一轮解答', createdAt: 2 },
+        ],
+        question: '第 ② 步为什么垂直？',
+      },
     );
-    const partsClean = (
-      (withoutDigest.contents as Array<{ parts: Array<{ text?: string }> }>)[0]!.parts[0]!.text ?? ''
-    );
-    expect(partsClean).not.toContain('PROCESS TELEMETRY CONTEXT');
+
+    const contents = body.contents as Array<{
+      role: string;
+      parts: Array<{ text?: string; inline_data?: unknown }>;
+    }>;
+    expect(contents.length).toBeGreaterThanOrEqual(4);
+    expect(contents[0]?.role).toBe('user');
+    expect(contents[0]?.parts[0]?.text).toContain('MULTI-TURN FOLLOW-UP MODE');
+    expect(contents[0]?.parts[0]?.text).toContain('过 A 向 BC 作垂线 AH');
+    expect(contents[contents.length - 1]?.role).toBe('user');
+    expect(contents[contents.length - 1]?.parts[0]?.text).toContain('第 ② 步为什么垂直？');
+    expect(contents[contents.length - 1]?.parts[1]?.inline_data).toBeDefined();
+    for (let i = 1; i < contents.length; i += 1) {
+      expect(contents[i]!.role).not.toBe(contents[i - 1]!.role);
+    }
   });
 });

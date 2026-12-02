@@ -1,9 +1,5 @@
 import type { AiScanResult } from '../ai/types.ts';
 import type { PaperBackground, Stroke, StrokePoint } from '../canvas/types.ts';
-import {
-  TELEMETRY_ERASE_UNDO_WINDOW_MS,
-  type CognitiveProcessSnapshot,
-} from '../telemetry/processTracker.ts';
 import { mapPointToGridCell } from '../vision/strokeSummary.ts';
 
 export interface SocraticDemoScenario {
@@ -14,7 +10,6 @@ export interface SocraticDemoScenario {
   readonly width: number;
   readonly height: number;
   readonly baselineStrokes: readonly Stroke[];
-  readonly telemetrySnapshot: CognitiveProcessSnapshot;
   readonly scanResult: AiScanResult;
   readonly anchorHintSummary: string;
 }
@@ -95,8 +90,8 @@ function makeTextStroke(
 /**
  * Generates a coordinate-consistent, API-key-free interactive demo preset:
  * a classic △ABC geometry auxiliary-line problem (`∠B = 45°`, `AB = 6√2`, construct
- * altitude `AH ⊥ BC`), paired with realistic 4D friction telemetry and 3-tier
- * Socratic progressive scaffolding.
+ * altitude `AH ⊥ BC`), paired with 3-tier Socratic progressive scaffolding and
+ * numbered callout anchors.
  */
 export function buildSocraticDemoPreset(
   pageId: string,
@@ -117,7 +112,7 @@ export function buildSocraticDemoPreset(
   const Cx = Math.min(Math.round(width * 0.84), Ax + Math.round(triHeight * 1.42));
   const Cy = Hy;
 
-  const baseTime = now - Math.min(8_000, Math.round(TELEMETRY_ERASE_UNDO_WINDOW_MS * 0.35));
+  const baseTime = now - 8_000;
 
   const abPoints = buildHandDrawnSegmentPoints(Bx, By, Ax, Ay, baseTime - 4000, 20, 1.1);
   const bcPoints = buildHandDrawnSegmentPoints(Bx, By, Cx, Cy, baseTime - 3200, 24, 0.9);
@@ -231,39 +226,8 @@ export function buildSocraticDemoPreset(
     ),
   ];
 
-  // Align simulated 4D cognitive friction hotzones exactly with grid cells around vertex A -> H
+  // Locate target projection cell along BC beneath vertex A
   const footCell = mapPointToGridCell(Ax, Hy, width, height);
-  const midAltitudeCell = mapPointToGridCell(Ax, Math.round((Ay + Hy) * 0.56), width, height);
-  const abMidCell = mapPointToGridCell(
-    Math.round((Ax + Bx) * 0.55),
-    Math.round((Ay + By) * 0.58),
-    width,
-    height,
-  );
-
-  const telemetrySnapshot: CognitiveProcessSnapshot = {
-    frictionEvents: [
-      { cell: footCell, kind: 'erase', timestamp: now - 9_200 },
-      { cell: footCell, kind: 'erase', timestamp: now - 6_500 },
-      { cell: footCell, kind: 'undo', timestamp: now - 3_800 },
-      { cell: midAltitudeCell, kind: 'erase', timestamp: now - 5_100 },
-    ],
-    pauseEvents: [{ cell: abMidCell, durationMs: 4_600, timestamp: now - 4_600 }],
-    kinematicAnomalies: [
-      {
-        cell: midAltitudeCell,
-        reason: 'speed-jitter',
-        severity: 0.82,
-        timestamp: now - 2_900,
-      },
-    ],
-    recentFocusHistory: [
-      { cells: [abMidCell], kind: 'stroke', timestamp: now - 7_000 },
-      { cells: [midAltitudeCell], kind: 'erase', timestamp: now - 5_100 },
-      { cells: [footCell], kind: 'undo', timestamp: now - 3_800 },
-    ],
-    lastStrokeEndedAt: now - 2_900,
-  };
 
   // Tier 1: Anchor clue zone near A and projection spot on BC (small open circle / target tick)
   const r = 13;
@@ -285,15 +249,59 @@ export function buildSocraticDemoPreset(
   const tier3RightAnglePath = `M ${Ax} ${Hy - sq} L ${Ax + sq} ${Hy - sq} L ${Ax + sq} ${Hy}`;
 
   const anchorHint =
-    `留意涂改热区 ${footCell}：题中给出了 ∠B = 45°，怎样一条辅助线能把斜边 AB = 6√2 放进等腰直角三角形中？`;
+    `留意几何关键区 ${footCell}：题中给出了 ∠B = 45°，怎样一条辅助线能把斜边 AB = 6√2 放进等腰直角三角形中？`;
 
   const scanResult: AiScanResult = {
     provider: 'demo',
-    providerLabel: 'v1.1 离线演示引擎',
+    providerLabel: '示例演示',
     mode: 'stem-solver',
-    model: 'socratic-3tier-demo',
+    model: 'spatial-callout-demo',
     diagnosis:
-      `捕捉到你在 ${footCell} 反复擦除并停顿 4.6s。已开启「3 层苏格拉底渐进脚手架」：先给出破题落脚点（Tier 1），请尝试自己在画布上从 A 向下落笔推导；若思路契合系统会克制不剧透，若连续偏离或再次涂改则自动解锁下一层！`,
+      `在 ${footCell} 附近定位到关键垂足关系。点击或悬停右侧步骤卡片 ① ② ③，画布对应锚点会实时高亮并展开局部放大镜；也可以直接拖动图上锚点或辅助线矢量做毫米级微调。`,
+    traceAnchors: [
+      {
+        id: 'demo-anchor-1',
+        number: 1,
+        x: Ax,
+        y: Hy,
+        radius: 38,
+        title: '锁定破题落点：过 A 向底边 BC 作垂足 H',
+        detail:
+          `已知 ∠B = 45° 且邻边 AB = 6√2 为斜边。要利用 45° 特殊角求解高线，需过顶点 A 向底边 BC 引垂线构造直角三角形 △ABH（位于网格 ${footCell}）。`,
+        color: '#0d9488',
+        stepIndex: 0,
+        tier: 1,
+        hint: anchorHint,
+      },
+      {
+        id: 'demo-anchor-2',
+        number: 2,
+        x: Ax,
+        y: Math.round((Ay + Hy) * 0.5),
+        radius: 44,
+        title: '确定方向趋势：竖直垂线构造等腰直角 △ABH',
+        detail:
+          '沿竖直方向连接 AH ⊥ BC，由于 ∠B = 45°、∠AHB = 90°，可推出 ∠BAH = 45°，因此两直角边满足等长关系 AH = BH。',
+        color: '#0284c7',
+        stepIndex: 1,
+        tier: 2,
+        hint: '沿竖直方向向下作垂线交 BC 于 H，想一想 △ABH 中的 AH 与 BH 有何比例关系？',
+      },
+      {
+        id: 'demo-anchor-3',
+        number: 3,
+        x: Math.round((Ax + Bx) * 0.5),
+        radius: 40,
+        y: Math.round((Ay + By) * 0.5),
+        title: '计算最终数值：由勾股比例得 AH = 6',
+        detail:
+          '在等腰直角三角形 △ABH 中，直角边与斜边比为 1 : √2，故 AH = BH = AB / √2 = 6√2 / √2 = 6，即高 AH 的长度等于 6。',
+        color: '#18181b',
+        stepIndex: 2,
+        tier: 3,
+        hint: '过 A 作 AH ⊥ BC 构造等腰直角 △ABH，可得 AH = BH = AB / √2 = 6√2 / √2 = 6。',
+      },
+    ],
     tracePaths: [
       {
         id: 'demo-tier1-anchor',
@@ -381,7 +389,6 @@ export function buildSocraticDemoPreset(
     width,
     height,
     baselineStrokes,
-    telemetrySnapshot,
     scanResult,
     anchorHintSummary: anchorHint,
   };

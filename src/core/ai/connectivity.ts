@@ -1,7 +1,6 @@
 import { GEMINI_API_BASE_URL } from './geminiClient.ts';
 import { mapHttpFailureToAiError } from './responseParser.ts';
 import {
-  isOfficialGeminiEndpoint,
   listAllProviders,
   validateApiKeyForProvider,
   validateEndpointUrl,
@@ -97,13 +96,7 @@ export async function testAiProviderConnection(
 
     if (protocol === 'gemini-native') {
       const baseUrl = normalizedEndpoint.replace(/\/+$/, '');
-      const officialGemini = isOfficialGeminiEndpoint(baseUrl);
-      targetUrl =
-        keyCheck.normalizedKey && officialGemini
-          ? `${baseUrl}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(
-              keyCheck.normalizedKey,
-            )}`
-          : `${baseUrl}/${encodeURIComponent(model)}:generateContent`;
+      targetUrl = `${baseUrl}/${encodeURIComponent(model)}:generateContent`;
       if (keyCheck.normalizedKey) {
         headers['x-goog-api-key'] = keyCheck.normalizedKey;
       }

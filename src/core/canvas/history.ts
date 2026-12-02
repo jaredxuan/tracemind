@@ -139,6 +139,44 @@ export class EraseStrokesCommand implements CanvasCommand {
   }
 }
 
+export class TransformStrokesCommand implements CanvasCommand {
+  readonly id: string;
+  readonly pageId: string;
+  readonly label: string;
+  private readonly beforeMap: ReadonlyMap<string, Stroke>;
+  private readonly afterMap: ReadonlyMap<string, Stroke>;
+
+  constructor(
+    pageId: string,
+    beforeStrokes: readonly Stroke[],
+    afterStrokes: readonly Stroke[],
+    label = 'Edit objects',
+    commandId = crypto.randomUUID(),
+  ) {
+    this.id = commandId;
+    this.pageId = pageId;
+    this.label = label;
+    this.beforeMap = new Map(beforeStrokes.map((s) => [s.id, s]));
+    this.afterMap = new Map(afterStrokes.map((s) => [s.id, s]));
+  }
+
+  execute(strokes: readonly Stroke[]): Stroke[] {
+    return strokes.map((s) => this.afterMap.get(s.id) ?? s);
+  }
+
+  undo(strokes: readonly Stroke[]): Stroke[] {
+    return strokes.map((s) => this.beforeMap.get(s.id) ?? s);
+  }
+
+  getStorageDelta(direction: 'execute' | 'undo'): StorageDelta {
+    const source = direction === 'execute' ? this.afterMap : this.beforeMap;
+    return {
+      upserts: [...source.values()],
+      deleteIds: [],
+    };
+  }
+}
+
 export class ClearPageCommand implements CanvasCommand {
   readonly id: string;
   readonly pageId: string;
