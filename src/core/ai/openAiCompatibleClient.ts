@@ -61,6 +61,64 @@ export function buildDeepSeekPrompts(
   return { systemPrompt, userPrompt };
 }
 
+function shouldIncludeJsonObjectFormat(
+  endpoint?: string,
+  model?: string,
+  omitResponseFormat?: boolean,
+): boolean {
+  if (omitResponseFormat) {
+    return false;
+  }
+  const modelLower = (model ?? '').toLowerCase();
+  // GLM-4V & Anthropic Claude relays commonly reject OpenAI `response_format: json_object`
+  if (/glm-4v|claude/.test(modelLower)) {
+    return false;
+  }
+  const endpointLower = (endpoint ?? '').toLowerCase();
+  if (endpointLower.includes('open.bigmodel.cn')) {
+    return false;
+  }
+  return (
+    !endpoint ||
+    isOfficialDeepSeekEndpoint(endpoint) ||
+    endpointLower.includes('api.openai.com') ||
+    endpointLower.includes('siliconflow.cn') ||
+    endpointLower.includes('openrouter.ai') ||
+    endpointLower.includes('moonshot.cn') ||
+    endpointLower.includes('dashscope.aliyuncs.com')
+  );
+}
+
+function isUnsupportedJsonResponseFormatError(
+  status: number,
+  responseJson: unknown,
+): boolean {
+  if (status !== 400 && status !== 422) {
+    return false;
+  }
+  const serialized = responseJson ? JSON.stringify(responseJson).toLowerCase() : '';
+  return (
+    serialized.includes('response_format') ||
+    serialized.includes('json_object') ||
+    serialized.includes('structured')
+  );
+}
+
+function buildOpenAiHistoryMessages(
+  followUpContext: AiFollowUpContext | undefined,
+): Array<{ readonly role: string; readonly content: string }> {
+  if (!followUpContext) {
+    return [];
+  }
+  return buildNormalizedConversationHistory(
+    followUpContext,
+    formatFollowUpContextSeedMessage(followUpContext),
+  ).map((msg) => ({
+    role: msg.role,
+    content: msg.text,
+  }));
+}
+
 export function buildOpenAiCompatibleRequestBody(options: {
   readonly summary?: CanvasGeometrySummary;
   readonly snapshot?: GridSnapshotResult;
@@ -73,8 +131,15 @@ export function buildOpenAiCompatibleRequestBody(options: {
   readonly mode: AnalysisMode;
   readonly model: string;
   readonly endpoint?: string;
+  readonly omitResponseFormat?: boolean;
 }): Record<string, unknown> {
   const useVision = Boolean(options.supportsVision && options.snapshot);
+  const includeJsonObjectFormat = shouldIncludeJsonObjectFormat(
+    options.endpoint,
+    options.model,
+    options.omitResponseFormat,
+  );
+  const historyMessages = buildOpenAiHistoryMessages(options.followUpContext);
 
   if (useVision && options.snapshot) {
     const baseInstruction = buildUnifiedScanInstruction({
@@ -91,31 +156,22 @@ export function buildOpenAiCompatibleRequestBody(options: {
       ? `${baseInstruction}\n\n${buildFollowUpInstructionAddendum(true)}`
       : baseInstruction;
 
-    const historyMessages = options.followUpContext
-      ? buildNormalizedConversationHistory(
-          options.followUpContext,
-          formatFollowUpContextSeedMessage(options.followUpContext),
-        ).map((msg) => ({
-          role: msg.role,
-          content: msg.text,
-        }))
-      : [];
-
     const finalUserText = options.followUpContext
-      ? `请结合最新画板图像与以上上下文，回答用户追问并严格输出 JSON：${
+      ? `请结合最新画板图像与以上上下文，回答用户追问并严格输出有效 JSON（包含 diagnosis、traceAnchors、tracePaths、traceLabels 字段，勿输出 Markdown 解释前缀）：${
           options.followUpContext.question || options.userPrompt?.trim() || ''
         }`
       : options.userPrompt?.trim()
-        ? `请结合画板图像与提示词完成分析并严格输出 JSON：${options.userPrompt.trim()}`
-        : '请分析这张带有 10×10 标尺坐标网格的画板图像，并严格输出 JSON。';
+        ? `请结合画板图像与提示词完成分析并严格输出有效 JSON（包含 diagnosis、traceAnchors、tracePaths、traceLabels 字段）：${options.userPrompt.trim()}`
+        : '请分析这张带有 10×10 标尺坐标网格的画板图像，并严格输出有效 JSON（包含 diagnosis、traceAnchors、tracePaths、traceLabels 字段）。';
 
     return {
       model: options.model,
       temperature: 0.2,
+      ...(includeJsonObjectFormat ? { response_format: { type: 'json_object' } } : {}),
       messages: [
         {
           role: 'system',
-          content: `${fullInstruction}\n\nOutput strictly valid JSON only matching the schema.`,
+          content: `${fullInstruction}\n\nOutput strictly valid JSON only, with no markdown code fences or commentary outside the JSON object.`,
         },
         ...historyMessages,
         {
@@ -152,25 +208,6 @@ export function buildOpenAiCompatibleRequestBody(options: {
     options.strokeAnchorContext,
     Boolean(options.followUpContext),
   );
-  const endpointLower = (options.endpoint ?? '').toLowerCase();
-  const includeJsonObjectFormat =
-    !options.endpoint ||
-    isOfficialDeepSeekEndpoint(options.endpoint) ||
-    endpointLower.includes('api.openai.com') ||
-    endpointLower.includes('siliconflow.cn') ||
-    endpointLower.includes('openrouter.ai') ||
-    endpointLower.includes('moonshot.cn') ||
-    endpointLower.includes('dashscope.aliyuncs.com');
-
-  const historyMessages = options.followUpContext
-    ? buildNormalizedConversationHistory(
-        options.followUpContext,
-        formatFollowUpContextSeedMessage(options.followUpContext),
-      ).map((msg) => ({
-        role: msg.role,
-        content: msg.text,
-      }))
-    : [];
 
   const finalUserPrompt = options.followUpContext
     ? [
@@ -280,23 +317,25 @@ export async function analyzeCanvasWithOpenAiCompatible(
     DEFAULT_DEEPSEEK_MODEL;
   const supportsVision = options.supportsVision ?? cfg.supportsVision;
 
-  const body = buildOpenAiCompatibleRequestBody({
-    ...(options.summary ? { summary: options.summary } : {}),
-    ...(options.snapshot ? { snapshot: options.snapshot } : {}),
-    supportsVision,
-    ...(options.hasReferenceImages !== undefined
-      ? { hasReferenceImages: options.hasReferenceImages }
-      : {}),
-    ...(options.userPrompt !== undefined ? { userPrompt: options.userPrompt } : {}),
-    ...(options.strokeAnchorContext !== undefined
-      ? { strokeAnchorContext: options.strokeAnchorContext }
-      : {}),
-    ...(options.guidanceMode !== undefined ? { guidanceMode: options.guidanceMode } : {}),
-    ...(options.followUpContext ? { followUpContext: options.followUpContext } : {}),
-    mode: options.mode,
-    model,
-    endpoint,
-  });
+  const buildRequestPayload = (omitResponseFormat: boolean) =>
+    buildOpenAiCompatibleRequestBody({
+      ...(options.summary ? { summary: options.summary } : {}),
+      ...(options.snapshot ? { snapshot: options.snapshot } : {}),
+      supportsVision,
+      ...(options.hasReferenceImages !== undefined
+        ? { hasReferenceImages: options.hasReferenceImages }
+        : {}),
+      ...(options.userPrompt !== undefined ? { userPrompt: options.userPrompt } : {}),
+      ...(options.strokeAnchorContext !== undefined
+        ? { strokeAnchorContext: options.strokeAnchorContext }
+        : {}),
+      ...(options.guidanceMode !== undefined ? { guidanceMode: options.guidanceMode } : {}),
+      ...(options.followUpContext ? { followUpContext: options.followUpContext } : {}),
+      mode: options.mode,
+      model,
+      endpoint,
+      omitResponseFormat,
+    });
 
   const timeoutMs = options.timeoutMs ?? 45000;
   const controller = new AbortController();
@@ -325,18 +364,32 @@ export async function analyzeCanvasWithOpenAiCompatible(
       headers.Authorization = `Bearer ${keyCheck.normalizedKey}`;
     }
 
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
+    const postBody = async (payload: Record<string, unknown>) => {
+      const resp = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      let json: unknown = null;
+      try {
+        json = await resp.json();
+      } catch {
+        json = null;
+      }
+      return { resp, json };
+    };
 
-    let responseJson: unknown = null;
-    try {
-      responseJson = await response.json();
-    } catch {
-      responseJson = null;
+    const initialPayload = buildRequestPayload(false);
+    let { resp: response, json: responseJson } = await postBody(initialPayload);
+
+    // Lossless fallback for relays/models that reject `response_format: { type: 'json_object' }`
+    if (
+      !response.ok &&
+      Boolean(initialPayload.response_format) &&
+      isUnsupportedJsonResponseFormatError(response.status, responseJson)
+    ) {
+      ({ resp: response, json: responseJson } = await postBody(buildRequestPayload(true)));
     }
 
     if (!response.ok) {

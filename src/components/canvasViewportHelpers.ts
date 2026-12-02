@@ -1,3 +1,4 @@
+import type { MutableRefObject } from 'react';
 import {
   drawLiveStrokeToContext,
   drawMarqueeSelectionRect,
@@ -14,11 +15,21 @@ import {
 } from '../core/canvas/index.ts';
 import { computeGridMetrics, drawReferenceRulerGrid } from '../core/vision/index.ts';
 
-export interface CursorPreview {
-  readonly x: number;
-  readonly y: number;
-  readonly visible: boolean;
-  readonly pointerType: string;
+/** Updates brush cursor DOM node position directly via transform without triggering React re-renders. */
+export function updateCursorDomTransform(
+  cursorElRef: MutableRefObject<HTMLDivElement | null>,
+  x: number,
+  y: number,
+  visible: boolean,
+): void {
+  const el = cursorElRef.current;
+  if (!el) return;
+  if (!visible) {
+    el.style.opacity = '0';
+    return;
+  }
+  el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  el.style.opacity = '1';
 }
 
 export function syncCanvasResolution(

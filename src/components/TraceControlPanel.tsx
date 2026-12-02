@@ -213,7 +213,7 @@ export function TraceControlPanel() {
   const activeFocusStep = hoveredStepIndex ?? pinnedStepIndex;
 
   return (
-    <div className="fixed top-14 right-3.5 z-30 w-80 sm:w-[356px] max-w-[calc(100vw-2rem)] flex flex-col gap-2.5 pointer-events-none">
+    <div className="fixed top-14 right-3 left-3 sm:left-auto sm:right-3.5 z-30 w-auto sm:w-[340px] md:w-[356px] max-w-[calc(100vw-1.5rem)] flex flex-col gap-2.5 pointer-events-none">
       {scanError && (
         <div
           data-testid="scan-error-banner"
@@ -262,7 +262,7 @@ export function TraceControlPanel() {
       {session && (
         <div
           data-testid="trace-control-panel"
-          className="pointer-events-auto flex flex-col max-h-[calc(100vh-168px)] rounded-2xl tm-glass overflow-hidden"
+          className="pointer-events-auto flex flex-col max-h-[42vh] sm:max-h-[calc(100vh-168px)] rounded-2xl tm-glass overflow-hidden"
         >
           {/* Header with clean optical & vector toggles */}
           <div className="flex items-center justify-between px-3.5 py-2.5 border-b tm-divider shrink-0">
@@ -503,7 +503,7 @@ export function TraceControlPanel() {
                     data-testid="trace-step-counter"
                     className="text-[10px] font-mono tabular-nums tm-subtle shrink-0"
                   >
-                    {Math.min(currentStepIndex + (isPlaying ? 1 : 0), totalSteps)}/{totalSteps}
+                    {totalSteps > 0 ? Math.min(currentStepIndex + 1, totalSteps) : 0}/{totalSteps}
                   </span>
                 </div>
               )}

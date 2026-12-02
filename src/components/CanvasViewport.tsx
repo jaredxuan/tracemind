@@ -1,20 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
   PEN_HIGHLIGHTER_DEFAULT_OPACITY,
   StrokeInputProcessor,
-  computePageEraserRadius,
-  extractPointerSamples,
-  findHitStrokeIds,
-  renderCommittedStrokes,
   screenToPage,
-  type Point,
   type StrokeStyle,
-  type ViewportState,
 } from '../core/canvas/index.ts';
-import { analyzeInkFocusLasso, buildInkFocusPrompt } from '../core/vision/index.ts';
 import { useCanvasKeyboard } from '../hooks/useCanvasKeyboard.ts';
+import { useCanvasLayers } from '../hooks/useCanvasLayers.ts';
 import { useCanvasObjectInteractions } from '../hooks/useCanvasObjectInteractions.ts';
-import { useCanvasTouchGestures } from '../hooks/useCanvasTouchGestures.ts';
+import { useCanvasPointerDrawing } from '../hooks/useCanvasPointerDrawing.ts';
 import { useCanvasWheelZoom } from '../hooks/useCanvasWheelZoom.ts';
 import { usePageImageImport } from '../hooks/usePageImageImport.ts';
 import { resolveActivePageSize } from '../store/canvasStoreHelpers.ts';
@@ -25,14 +19,11 @@ import { CanvasSelectionOverlay } from './CanvasSelectionOverlay.tsx';
 import { CanvasTextEditor } from './CanvasTextEditor.tsx';
 import { InkFocusOverlay } from './InkFocusOverlay.tsx';
 import { PageImageOverlay } from './PageImageOverlay.tsx';
-import {
-  applyPageCanvasTransform,
-  renderBackgroundSheetLayer,
-  renderLiveOverlayLayer,
-  syncCanvasResolution,
-  type CursorPreview,
-} from './canvasViewportHelpers.ts';
 
+/**
+ * Interactive multi-layer HTMLCanvas drafting surface coordinating pointer drawing,
+ * object transforms, focus lasso, screenshot overlays, and hardware-accelerated brush cursor.
+ */
 export function CanvasViewport() {
   const theme = useCanvasStore((s) => s.theme);
   const activeTool = useCanvasStore((s) => s.activeTool);
@@ -69,7 +60,6 @@ export function CanvasViewport() {
   const updatePageImage = useCanvasStore((s) => s.updatePageImage);
   const fitPageImage = useCanvasStore((s) => s.fitPageImage);
   const removePageImage = useCanvasStore((s) => s.removePageImage);
-
   const runScan = useAiTraceStore((s) => s.runScan);
 
   const activePage = useMemo(
@@ -78,8 +68,6 @@ export function CanvasViewport() {
   );
   const paperBackground = activePage?.background ?? 'dots';
   const referenceImages = activePage?.referenceImages;
-  const referenceImagesRef = useRef(referenceImages);
-  referenceImagesRef.current = referenceImages;
   const { pageWidth, pageHeight } = useMemo(
     () => resolveActivePageSize(pages, activePageId, viewportSize),
     [pages, activePageId, viewportSize],
@@ -89,66 +77,15 @@ export function CanvasViewport() {
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const redrawBackgroundRef = useRef<() => void>(() => undefined);
-
-  const {
-    decodedCacheRef,
-    isDragOverImage,
-    handleDragOver,
-    handleDragLeave,
-    handleDrop,
-  } = usePageImageImport({
-    referenceImages,
-    importPageImage,
-    onImagesReady: () => redrawBackgroundRef.current(),
-  });
-
-  const viewportSizeRef = useRef<{ width: number; height: number; dpr: number }>({
-    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
-    height: typeof window !== 'undefined' ? window.innerHeight : 720,
-    dpr: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 1,
-  });
-
-  const pageSizeRef = useRef<{ width: number; height: number }>({
-    width: pageWidth,
-    height: pageHeight,
-  });
-  pageSizeRef.current = { width: pageWidth, height: pageHeight };
-
-  const viewportRef = useRef<ViewportState>(viewport);
-  viewportRef.current = viewport;
+  const cursorElRef = useRef<HTMLDivElement | null>(null);
 
   const processorRef = useRef<StrokeInputProcessor>(new StrokeInputProcessor());
-  const activePointerIdRef = useRef<number | null>(null);
-  const activePointerKindRef = useRef<string | null>(null);
-  const rafIdRef = useRef<number | null>(null);
-
-  // Eraser drag session state (kept in refs for zero-lag sweeps, committed once on pointerup)
   const erasedInGestureRef = useRef<Set<string>>(new Set());
-  const lastEraserPointRef = useRef<Point | null>(null);
-
-  // Temporary Ink-as-Prompt focus lasso state (never persisted to IndexedDB)
   const isFocusDragRef = useRef(false);
-  const focusPointsRef = useRef<Point[]>([]);
-  const [focusDraftPoints, setFocusDraftPoints] = useState<Point[]>([]);
 
-  const {
-    isSpacePressed,
-    isSpacePressedRef,
-    qHotkeyRef,
-    restoreFocusAfterDragRef,
-  } = useCanvasKeyboard({ isFocusDragRef });
-
-  const [cursor, setCursor] = useState<CursorPreview>({
-    x: 0,
-    y: 0,
-    visible: false,
-    pointerType: 'mouse',
-  });
-
-  const redrawCommittedRef = useRef<() => void>(() => undefined);
-  const clearLiveLayerRef = useRef<() => void>(() => undefined);
-  const scheduleLiveRedrawRef = useRef<() => void>(() => undefined);
+  const bgRedrawProxyRef = useRef<() => void>(() => undefined);
+  const committedRedrawProxyRef = useRef<() => void>(() => undefined);
+  const liveScheduleProxyRef = useRef<() => void>(() => undefined);
 
   const activeStrokeStyle = useMemo<StrokeStyle>(() => {
     const tool = activeTool === 'highlighter' ? 'highlighter' : 'pen';
@@ -163,6 +100,25 @@ export function CanvasViewport() {
   const activeStrokeStyleRef = useRef(activeStrokeStyle);
   activeStrokeStyleRef.current = activeStrokeStyle;
 
+  const {
+    decodedCacheRef,
+    isDragOverImage,
+    handleDragOver,
+    handleDragLeave,
+    handleDrop,
+  } = usePageImageImport({
+    referenceImages,
+    importPageImage,
+    onImagesReady: useCallback(() => bgRedrawProxyRef.current(), []),
+  });
+
+  const {
+    isSpacePressed,
+    isSpacePressedRef,
+    qHotkeyRef,
+    restoreFocusAfterDragRef,
+  } = useCanvasKeyboard({ isFocusDragRef });
+
   const objectInteractions = useCanvasObjectInteractions({
     activePageId,
     strokes,
@@ -173,566 +129,73 @@ export function CanvasViewport() {
     viewport,
     getStrokePoints: useCallback(() => processorRef.current.getPoints(), []),
     getActiveStrokeStyle: useCallback(() => activeStrokeStyleRef.current, []),
-    onScheduleLiveRedraw: useCallback(() => scheduleLiveRedrawRef.current(), []),
-    onRedrawCommitted: useCallback(() => redrawCommittedRef.current(), []),
+    onScheduleLiveRedraw: useCallback(() => liveScheduleProxyRef.current(), []),
+    onRedrawCommitted: useCallback(() => committedRedrawProxyRef.current(), []),
   });
 
-  const redrawBackground = useCallback(() => {
-    const canvas = bgCanvasRef.current;
-    if (!canvas) return;
-    const { width, height, dpr } = viewportSizeRef.current;
-    const { width: sheetWPage, height: sheetHPage } = pageSizeRef.current;
-    const vp = viewportRef.current;
-    const ctx = syncCanvasResolution(canvas, width, height, dpr);
-    if (!ctx) return;
+  const layers = useCanvasLayers({
+    containerRef,
+    bgCanvasRef,
+    committedCanvasRef,
+    liveCanvasRef,
+    viewport,
+    pageWidth,
+    pageHeight,
+    theme,
+    paperBackground,
+    referenceImages,
+    decodedCacheRef,
+    showReferenceGrid,
+    strokes,
+    activeStrokeStyle,
+    editingTextId: objectInteractions.textDraft?.strokeId ?? null,
+    erasedInGestureRef,
+    previewOverridesRef: objectInteractions.previewOverridesRef,
+    getStrokePoints: useCallback(() => processorRef.current.getPoints(), []),
+    getLiveOverlaySnapshot: objectInteractions.getLiveOverlaySnapshot,
+    setViewportSize,
+  });
 
-    renderBackgroundSheetLayer({
-      ctx,
-      viewportWidth: width,
-      viewportHeight: height,
-      pageWidth: sheetWPage,
-      pageHeight: sheetHPage,
-      dpr,
-      viewport: vp,
-      theme,
-      paperBackground,
-      referenceImages: referenceImagesRef.current,
-      decodedCache: decodedCacheRef.current,
-      showReferenceGrid,
-    });
-  }, [decodedCacheRef, pageHeight, pageWidth, paperBackground, referenceImages, showReferenceGrid, theme, viewport]);
-
-  const editingTextId = objectInteractions.textDraft?.strokeId ?? null;
-
-  const redrawCommitted = useCallback(() => {
-    const canvas = committedCanvasRef.current;
-    if (!canvas) return;
-    const { width, height, dpr } = viewportSizeRef.current;
-    const { width: sheetWPage, height: sheetHPage } = pageSizeRef.current;
-    const vp = viewportRef.current;
-    const ctx = syncCanvasResolution(canvas, width, height, dpr);
-    if (!ctx) return;
-
-    const overrides = objectInteractions.previewOverridesRef.current;
-    const renderedStrokes =
-      overrides && overrides.size > 0
-        ? strokes.map((s) => overrides.get(s.id) ?? s)
-        : strokes;
-
-    let hiddenIds: Set<string> | undefined;
-    if (erasedInGestureRef.current.size > 0 || editingTextId) {
-      hiddenIds = new Set(erasedInGestureRef.current);
-      if (editingTextId) {
-        hiddenIds.add(editingTextId);
-      }
-    }
-
-    ctx.clearRect(0, 0, width, height);
-    ctx.save();
-    applyPageCanvasTransform(ctx, sheetWPage, sheetHPage, dpr, vp);
-    renderCommittedStrokes(
-      ctx,
-      sheetWPage,
-      sheetHPage,
-      renderedStrokes,
-      theme,
-      hiddenIds,
-    );
-    ctx.restore();
-  }, [editingTextId, objectInteractions.previewOverridesRef, pageHeight, pageWidth, strokes, theme, viewport]);
-
-  const clearLiveLayer = useCallback(() => {
-    const canvas = liveCanvasRef.current;
-    if (!canvas) return;
-    const { width, height, dpr } = viewportSizeRef.current;
-    const ctx = syncCanvasResolution(canvas, width, height, dpr);
-    if (!ctx) return;
-    ctx.clearRect(0, 0, width, height);
-  }, []);
-
-  redrawBackgroundRef.current = redrawBackground;
-  redrawCommittedRef.current = redrawCommitted;
-  clearLiveLayerRef.current = clearLiveLayer;
-
-  useEffect(() => {
-    processorRef.current.updateOptions({
-      minDistance: Math.min(1.5, 1.5 / viewport.scale),
-      pressureSensitivity,
-      penPressureSmoothing: strokeSmoothing,
-      velocityPressureSmoothing: Math.max(0.15, Math.min(0.85, 0.85 - strokeSmoothing * 0.5)),
-    });
-  }, [pressureSensitivity, strokeSmoothing, viewport.scale]);
-
-  const scheduleLiveRedraw = useCallback(() => {
-    if (rafIdRef.current !== null) {
-      return;
-    }
-    rafIdRef.current = window.requestAnimationFrame(() => {
-      rafIdRef.current = null;
-      const canvas = liveCanvasRef.current;
-      if (!canvas) return;
-      const { width, height, dpr } = viewportSizeRef.current;
-      const { width: sheetWPage, height: sheetHPage } = pageSizeRef.current;
-      const ctx = syncCanvasResolution(canvas, width, height, dpr);
-      if (!ctx) return;
-
-      const overlaySnap = objectInteractions.getLiveOverlaySnapshot();
-      renderLiveOverlayLayer({
-        ctx,
-        viewportWidth: width,
-        viewportHeight: height,
-        pageWidth: sheetWPage,
-        pageHeight: sheetHPage,
-        dpr,
-        viewport: viewportRef.current,
-        theme,
-        strokePoints: processorRef.current.getPoints(),
-        strokeStyle: activeStrokeStyle,
-        liveShape: overlaySnap.liveShape,
-        liveShapeStyle: overlaySnap.liveShapeStyle,
-        marqueeBox: overlaySnap.marqueeBox,
-      });
-    });
-  }, [activeStrokeStyle, objectInteractions, theme]);
-  scheduleLiveRedrawRef.current = scheduleLiveRedraw;
-
-  // Observe viewport resizing and DPR changes without re-subscribing on every stroke commit
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const handleResize = () => {
-      const rect = container.getBoundingClientRect();
-      viewportSizeRef.current = {
-        width: rect.width,
-        height: rect.height,
-        dpr: Math.min(window.devicePixelRatio || 1, 3),
-      };
-      setViewportSize({
-        width: Math.max(1, Math.round(rect.width)),
-        height: Math.max(1, Math.round(rect.height)),
-      });
-      redrawBackgroundRef.current();
-      redrawCommittedRef.current();
-      clearLiveLayerRef.current();
-    };
-
-    handleResize();
-
-    const observer = new ResizeObserver(handleResize);
-    observer.observe(container);
-    window.addEventListener('resize', handleResize);
-
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', handleResize);
-    };
-  }, [setViewportSize]);
-
-  useEffect(() => {
-    redrawBackground();
-  }, [redrawBackground]);
-
-  useEffect(() => {
-    redrawCommitted();
-  }, [redrawCommitted]);
-
-  // Cleanup any pending animation frame on unmount
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        window.cancelAnimationFrame(rafIdRef.current);
-      }
-    };
-  }, []);
+  bgRedrawProxyRef.current = () => layers.redrawBackgroundRef.current();
+  committedRedrawProxyRef.current = () => layers.redrawCommittedRef.current();
+  liveScheduleProxyRef.current = () => layers.scheduleLiveRedrawRef.current();
 
   useCanvasWheelZoom(containerRef);
 
-  // Keyboard shortcuts are wired cleanly via useCanvasKeyboard above.
-
-  const rollbackTrialGesture = useCallback(() => {
-    if (rafIdRef.current !== null) {
-      window.cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    activePointerIdRef.current = null;
-    activePointerKindRef.current = null;
-    isFocusDragRef.current = false;
-    focusPointsRef.current = [];
-    setFocusDraftPoints([]);
-    objectInteractions.resetObjectGestures();
-    processorRef.current.reset();
-    clearLiveLayer();
-
-    if (erasedInGestureRef.current.size > 0 || lastEraserPointRef.current !== null) {
-      erasedInGestureRef.current = new Set();
-      lastEraserPointRef.current = null;
-      redrawCommitted();
-    }
-  }, [clearLiveLayer, objectInteractions, redrawCommitted]);
-
-  const {
-    activePanRef,
-    isPanning,
-    handleNavigationPointerDown,
-    handleNavigationPointerMove,
-    handleNavigationPointerEnd,
-  } = useCanvasTouchGestures({
+  const pointer = useCanvasPointerDrawing({
     containerRef,
+    cursorElRef,
+    pageSizeRef: layers.pageSizeRef,
+    erasedInGestureRef,
+    isFocusDragRef,
     isSpacePressedRef,
-    activePointerIdRef,
-    onRollbackTrial: rollbackTrialGesture,
-    onHideCursor: useCallback(() => setCursor((prev) => ({ ...prev, visible: false })), []),
-    onPanByDelta: panByDelta,
+    qHotkeyRef,
+    restoreFocusAfterDragRef,
+    activeTool,
+    toolSizes,
+    viewportScale: viewport.scale,
+    pressureSensitivity,
+    strokeSmoothing,
+    activePageId,
+    pageWidth,
+    pageHeight,
+    theme,
+    strokes,
+    referenceImages,
+    processorRef,
+    objectInteractions,
+    redrawCommitted: layers.redrawCommitted,
+    clearLiveLayer: layers.clearLiveLayer,
+    scheduleLiveRedraw: layers.scheduleLiveRedraw,
+    panByDelta,
+    commitStroke,
+    commitStrokeObject,
+    eraseStrokesByIds,
+    setFocusMode,
+    setFocusSelection,
+    clearFocusSelection,
+    runScan,
   });
-
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const rect = container.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
-
-    // Palm rejection: ignore stray touch events while a stylus stroke is active
-    if (
-      activePointerIdRef.current !== null &&
-      activePointerKindRef.current === 'pen' &&
-      event.pointerType === 'touch'
-    ) {
-      return;
-    }
-
-    if (handleNavigationPointerDown(x, y, event)) {
-      return;
-    }
-
-    // Ignore secondary/context mouse clicks
-    if (event.pointerType === 'mouse' && event.button !== 0) {
-      return;
-    }
-
-    if (activePointerIdRef.current !== null || activePanRef.current !== null) {
-      return;
-    }
-
-    if (objectInteractions.blurActiveTextDraftIfOpen()) {
-      return;
-    }
-
-    const vp = useCanvasStore.getState().viewport;
-    const pagePt = screenToPage(x, y, vp);
-
-    if (!useCanvasStore.getState().isFocusMode && activeTool === 'text') {
-      objectInteractions.handleObjectPointerDown(pagePt, event);
-      return;
-    }
-
-    activePointerIdRef.current = event.pointerId;
-    activePointerKindRef.current = event.pointerType;
-
-    try {
-      container.setPointerCapture(event.pointerId);
-    } catch {
-      // Ignore synthetic events without an active pointer capture target
-    }
-
-    setCursor({
-      x,
-      y,
-      visible: event.pointerType !== 'touch',
-      pointerType: event.pointerType,
-    });
-
-    if (useCanvasStore.getState().isFocusMode) {
-      clearFocusSelection();
-      isFocusDragRef.current = true;
-      focusPointsRef.current = [pagePt];
-      setFocusDraftPoints([pagePt]);
-      if (qHotkeyRef.current) {
-        qHotkeyRef.current.drewDuringHold = true;
-      }
-      return;
-    }
-
-    if (objectInteractions.handleObjectPointerDown(pagePt, event)) {
-      return;
-    }
-
-    if (activeTool === 'eraser') {
-      erasedInGestureRef.current = new Set();
-      lastEraserPointRef.current = pagePt;
-      const radius = computePageEraserRadius(toolSizes.eraser, vp.scale);
-      const hits = findHitStrokeIds(strokes, pagePt, pagePt, radius);
-      if (hits.length > 0) {
-        for (const id of hits) {
-          erasedInGestureRef.current.add(id);
-        }
-        redrawCommitted();
-      }
-      return;
-    }
-
-    processorRef.current.start({
-      x: pagePt.x,
-      y: pagePt.y,
-      pressure: event.pressure,
-      pointerType: event.pointerType,
-      t: event.timeStamp,
-    });
-    if (activeTool === 'pen' && event.pointerType !== 'touch') {
-      objectInteractions.holdToShape.onStart(pagePt);
-    }
-    scheduleLiveRedraw();
-  };
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const rect = container.getBoundingClientRect();
-    const hoverX = event.clientX - rect.left;
-    const hoverY = event.clientY - rect.top;
-
-    if (handleNavigationPointerMove(hoverX, hoverY, event)) {
-      return;
-    }
-
-    setCursor({
-      x: hoverX,
-      y: hoverY,
-      visible: event.pointerType !== 'touch' && !isSpacePressedRef.current && !activePanRef.current,
-      pointerType: event.pointerType,
-    });
-
-    if (activePointerIdRef.current !== event.pointerId) {
-      return;
-    }
-
-    const vp = useCanvasStore.getState().viewport;
-    const hoverPagePt = screenToPage(hoverX, hoverY, vp);
-    if (!isFocusDragRef.current && objectInteractions.handleObjectPointerMove(hoverPagePt, event)) {
-      return;
-    }
-
-    const screenSamples = extractPointerSamples(event.nativeEvent, rect);
-
-    if (isFocusDragRef.current) {
-      const minStep = 4 / Math.max(0.5, vp.scale);
-      let updated = false;
-      for (const sample of screenSamples) {
-        const pagePt = screenToPage(sample.x, sample.y, vp);
-        const last = focusPointsRef.current[focusPointsRef.current.length - 1];
-        if (!last || Math.hypot(pagePt.x - last.x, pagePt.y - last.y) >= minStep) {
-          focusPointsRef.current.push(pagePt);
-          updated = true;
-        }
-      }
-      if (updated) {
-        setFocusDraftPoints([...focusPointsRef.current]);
-      }
-      return;
-    }
-
-    if (activeTool === 'eraser') {
-      const radius = computePageEraserRadius(toolSizes.eraser, vp.scale);
-      let changed = false;
-      for (const sample of screenSamples) {
-        const pageSample = screenToPage(sample.x, sample.y, vp);
-        const prev = lastEraserPointRef.current ?? pageSample;
-        const hits = findHitStrokeIds(
-          strokes,
-          prev,
-          pageSample,
-          radius,
-          erasedInGestureRef.current,
-        );
-        if (hits.length > 0) {
-          for (const id of hits) {
-            erasedInGestureRef.current.add(id);
-          }
-          changed = true;
-        }
-        lastEraserPointRef.current = pageSample;
-      }
-
-      if (changed) {
-        redrawCommitted();
-      }
-      return;
-    }
-
-    let appended = false;
-    let lastPageSample: Point | null = null;
-    for (const sample of screenSamples) {
-      const pageSample = screenToPage(sample.x, sample.y, vp);
-      lastPageSample = pageSample;
-      if (
-        processorRef.current.push({
-          ...sample,
-          x: pageSample.x,
-          y: pageSample.y,
-        })
-      ) {
-        appended = true;
-      }
-    }
-
-    if (appended) {
-      scheduleLiveRedraw();
-    }
-    if (lastPageSample && activeTool === 'pen' && event.pointerType !== 'touch') {
-      objectInteractions.holdToShape.onMove(lastPageSample);
-    }
-  };
-
-  const finishActivePointer = (
-    event: React.PointerEvent<HTMLDivElement>,
-    cancelled: boolean,
-  ) => {
-    const container = containerRef.current;
-
-    if (handleNavigationPointerEnd(event)) {
-      return;
-    }
-
-    if (activePointerIdRef.current !== event.pointerId) {
-      return;
-    }
-
-    if (container) {
-      try {
-        if (container.hasPointerCapture(event.pointerId)) {
-          container.releasePointerCapture(event.pointerId);
-        }
-      } catch {
-        // Ignore
-      }
-    }
-
-    activePointerIdRef.current = null;
-    activePointerKindRef.current = null;
-
-    if (isFocusDragRef.current) {
-      isFocusDragRef.current = false;
-      const rect = container?.getBoundingClientRect();
-      const vp = useCanvasStore.getState().viewport;
-      if (rect) {
-        const finalPt = screenToPage(event.clientX - rect.left, event.clientY - rect.top, vp);
-        focusPointsRef.current.push(finalPt);
-      }
-      const capturedPoints = [...focusPointsRef.current];
-      focusPointsRef.current = [];
-      setFocusDraftPoints([]);
-
-      if (restoreFocusAfterDragRef.current) {
-        restoreFocusAfterDragRef.current = false;
-        setFocusMode(false);
-      }
-
-      if (!cancelled && capturedPoints.length > 0) {
-        const { width: sheetWPage, height: sheetHPage } = pageSizeRef.current;
-        const selection = analyzeInkFocusLasso(capturedPoints, {
-          canvasWidth: sheetWPage,
-          canvasHeight: sheetHPage,
-        });
-        if (selection) {
-          setFocusSelection(selection);
-        }
-      }
-      return;
-    }
-
-    if (rafIdRef.current !== null) {
-      window.cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-
-    const rect = container?.getBoundingClientRect();
-    const vp = useCanvasStore.getState().viewport;
-    const finalPagePt = rect
-      ? screenToPage(event.clientX - rect.left, event.clientY - rect.top, vp)
-      : { x: 0, y: 0 };
-
-    if (objectInteractions.handleObjectPointerUp(finalPagePt, cancelled, event)) {
-      clearLiveLayer();
-      return;
-    }
-
-    if (activeTool === 'eraser') {
-      const erasedIds = [...erasedInGestureRef.current];
-      erasedInGestureRef.current = new Set();
-      lastEraserPointRef.current = null;
-
-      if (!cancelled && erasedIds.length > 0) {
-        eraseStrokesByIds(erasedIds);
-      } else {
-        redrawCommitted();
-      }
-      return;
-    }
-
-    const snappedHoldShape =
-      activeTool === 'pen' ? objectInteractions.holdToShape.consumeSnappedStroke() : null;
-    clearLiveLayer();
-
-    if (cancelled || !container) {
-      processorRef.current.reset();
-      return;
-    }
-
-    if (snappedHoldShape) {
-      processorRef.current.reset();
-      commitStrokeObject(snappedHoldShape, 'Hold snap shape');
-      return;
-    }
-
-    const finalPoints = processorRef.current.finish({
-      x: finalPagePt.x,
-      y: finalPagePt.y,
-      pressure: event.pressure,
-      pointerType: event.pointerType,
-      t: event.timeStamp,
-    });
-
-    if (finalPoints.length > 0) {
-      commitStroke(finalPoints);
-    }
-  };
-
-  const handlePointerLeave = () => {
-    if (activePointerIdRef.current === null && activePanRef.current === null) {
-      setCursor((prev) => ({ ...prev, visible: false }));
-    }
-  };
-
-  const handleFocusAction = (mode: 'socratic' | 'standard') => {
-    if (!focusSelection) return;
-    const prompt = buildInkFocusPrompt({
-      gridRangeLabel: focusSelection.gridRangeLabel,
-      bounds: focusSelection.bounds,
-      guidanceMode: mode,
-    });
-    const highlight = {
-      bounds: focusSelection.bounds,
-      gridRangeLabel: focusSelection.gridRangeLabel,
-    };
-
-    clearFocusSelection();
-    setFocusMode(false);
-
-    void runScan({
-      pageId: activePageId,
-      strokes,
-      referenceImages: referenceImages ?? [],
-      width: pageWidth,
-      height: pageHeight,
-      theme,
-      userPromptOverride: prompt,
-      guidanceModeOverride: mode,
-      focusHighlight: highlight,
-    });
-  };
 
   const selectedStrokes = useMemo(() => {
     if (selectedStrokeIds.length === 0) return [];
@@ -747,7 +210,7 @@ export function CanvasViewport() {
         null)
       : null;
 
-  const containerCursorClass = isPanning
+  const containerCursorClass = pointer.isPanning
     ? 'cursor-grabbing'
     : isSpacePressed
       ? 'cursor-grab'
@@ -778,11 +241,11 @@ export function CanvasViewport() {
         );
         objectInteractions.handleCanvasDoubleClick(pagePt);
       }}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={(e) => finishActivePointer(e, false)}
-      onPointerCancel={(e) => finishActivePointer(e, true)}
-      onPointerLeave={handlePointerLeave}
+      onPointerDown={pointer.handlePointerDown}
+      onPointerMove={pointer.handlePointerMove}
+      onPointerUp={(e) => pointer.finishActivePointer(e, false)}
+      onPointerCancel={(e) => pointer.finishActivePointer(e, true)}
+      onPointerLeave={pointer.handlePointerLeave}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -811,18 +274,18 @@ export function CanvasViewport() {
 
       {/* Layer 3.5: Transient Ink-as-Prompt Glowing Focus Lasso + Floating Action Pill */}
       <InkFocusOverlay
-        focusDraftPoints={focusDraftPoints}
+        focusDraftPoints={pointer.focusDraftPoints}
         focusSelection={focusSelection}
         viewport={viewport}
         viewportSize={viewportSize}
         pageWidth={pageWidth}
         pageHeight={pageHeight}
-        onSelectAction={handleFocusAction}
+        onSelectAction={(mode) => pointer.handleFocusAction(focusSelection, mode)}
         onCancelSelection={clearFocusSelection}
       />
 
       {/* Interactive Selection Transform Box + Contextual Actions */}
-      {!isFocusMode && activeTool === 'select' && !isPanning && !objectInteractions.textDraft && (
+      {!isFocusMode && activeTool === 'select' && !pointer.isPanning && !objectInteractions.textDraft && (
         <CanvasSelectionOverlay
           selectedStrokes={selectedStrokes}
           viewport={viewport}
@@ -864,12 +327,12 @@ export function CanvasViewport() {
         />
       )}
 
-      {/* Drag-and-Drop Dropzone + Brush Cursor Preview */}
+      {/* Drag-and-Drop Dropzone + Zero-Render Ref-Based Brush Cursor */}
       <CanvasCursorOverlay
         isDragOverImage={isDragOverImage}
-        cursor={cursor}
+        cursorElRef={cursorElRef}
         isSpacePressed={isSpacePressed}
-        isPanning={isPanning}
+        isPanning={pointer.isPanning}
         isFocusMode={isFocusMode}
         activeTool={activeTool}
         activeColor={activeStrokeStyle.color}

@@ -1,4 +1,4 @@
-import type { TracePathStep } from '../ai/types.ts';
+import type { TraceAnchorItem, TracePathStep } from '../ai/types.ts';
 import type { Point, Stroke } from '../canvas/types.ts';
 
 export interface ReferenceSamplePoint {
@@ -395,4 +395,95 @@ export function evaluateTracing(
   const userGroups = resampleUserStrokes(userStrokes, sampleStepPx, scaleX, scaleY);
 
   return evaluateSampledPointSets(userGroups, referencePoints, options);
+}
+
+export interface AnchorZonePracticeEvaluation {
+  readonly hasUserStrokes: boolean;
+  readonly score: number;
+  readonly proximityScore: number;
+  readonly coverageRatio: number;
+  readonly coveredAnchors: number;
+  readonly totalAnchors: number;
+  readonly meanDistancePx: number;
+}
+
+/**
+ * Computes anchor-zone fit & completion metrics when guidance operates in pure-anchor mode (`tracePaths` empty).
+ */
+export function evaluateAnchorZonePractice(
+  userStrokes: readonly Stroke[],
+  anchors: readonly TraceAnchorItem[],
+  options?: Pick<
+    TraceEvaluationOptions,
+    'sampleStepPx' | 'deviationThresholdPx' | 'scoreDecayPx' | 'graceRadiusPx' | 'scaleX' | 'scaleY'
+  >,
+): AnchorZonePracticeEvaluation {
+  const totalAnchors = anchors.length;
+  const sampleStepPx = options?.sampleStepPx ?? DEFAULT_SAMPLE_STEP_PX;
+  const scaleX = options?.scaleX ?? 1;
+  const scaleY = options?.scaleY ?? 1;
+  const decayPx = options?.scoreDecayPx ?? DEFAULT_SCORE_DECAY_PX;
+  const gracePx = options?.graceRadiusPx ?? DEFAULT_GRACE_RADIUS_PX;
+  const deviationPx = options?.deviationThresholdPx ?? DEFAULT_DEVIATION_THRESHOLD_PX;
+
+  const userPoints = resampleUserStrokes(userStrokes, sampleStepPx, scaleX, scaleY).flat();
+  if (userPoints.length === 0 || totalAnchors === 0) {
+    return {
+      hasUserStrokes: userPoints.length > 0,
+      score: 0,
+      proximityScore: 0,
+      coverageRatio: 0,
+      coveredAnchors: 0,
+      totalAnchors,
+      meanDistancePx: 0,
+    };
+  }
+
+  let forwardOffsetSum = 0;
+  for (const pt of userPoints) {
+    let bestEffective = Infinity;
+    for (const anc of anchors) {
+      const r = Math.max(20, anc.radius ?? 36);
+      const rawDist = Math.hypot(pt.x - anc.x, pt.y - anc.y);
+      const effective = Math.max(0, rawDist - r * 0.45);
+      if (effective < bestEffective) {
+        bestEffective = effective;
+      }
+    }
+    forwardOffsetSum += Number.isFinite(bestEffective) ? bestEffective : 0;
+  }
+
+  let coveredAnchors = 0;
+  for (const anc of anchors) {
+    const r = Math.max(24, anc.radius ?? 36);
+    const hitTol = Math.max(r * 1.45, deviationPx);
+    let minAnchorDist = Infinity;
+    for (const pt of userPoints) {
+      const d = Math.hypot(pt.x - anc.x, pt.y - anc.y);
+      if (d < minAnchorDist) {
+        minAnchorDist = d;
+      }
+    }
+    if (minAnchorDist <= hitTol) {
+      coveredAnchors += 1;
+    }
+  }
+
+  const meanDistancePx = forwardOffsetSum / userPoints.length;
+  const proximityScore = normalizeDistanceToScore(meanDistancePx, decayPx, gracePx);
+  const coverageRatio = coveredAnchors / totalAnchors;
+  const score = Math.max(
+    0,
+    Math.min(100, Math.round(proximityScore * 0.65 + coverageRatio * 100 * 0.35)),
+  );
+
+  return {
+    hasUserStrokes: true,
+    score,
+    proximityScore,
+    coverageRatio,
+    coveredAnchors,
+    totalAnchors,
+    meanDistancePx,
+  };
 }

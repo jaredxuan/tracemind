@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
 
 export interface QHotkeySession {
@@ -17,6 +18,20 @@ export interface UseCanvasKeyboardResult {
   readonly isSpacePressedRef: MutableRefObject<boolean>;
   readonly qHotkeyRef: MutableRefObject<QHotkeySession | null>;
   readonly restoreFocusAfterDragRef: MutableRefObject<boolean>;
+}
+
+/** Checks whether any blocking modal dialog is currently open on screen or in app state. */
+export function isAnyModalDialogOpen(): boolean {
+  if (
+    useAiTraceStore.getState().isSettingsOpen ||
+    useCanvasStore.getState().isWorkspaceManagerOpen
+  ) {
+    return true;
+  }
+  if (typeof document !== 'undefined') {
+    return document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+  }
+  return false;
 }
 
 /** Checks whether the keyboard event originated from a text-editable control. */
@@ -75,6 +90,10 @@ export function useCanvasKeyboard({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isAnyModalDialogOpen()) {
+        releaseSpaceAndKeys();
+        return;
+      }
       if (isEditableEventTarget(event.target) || isEditableEventTarget(document.activeElement)) {
         return;
       }
@@ -204,6 +223,10 @@ export function useCanvasKeyboard({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (isAnyModalDialogOpen()) {
+        releaseSpaceAndKeys();
+        return;
+      }
       if (event.code === 'Space' || event.key === ' ') {
         if (isSpacePressedRef.current) {
           isSpacePressedRef.current = false;

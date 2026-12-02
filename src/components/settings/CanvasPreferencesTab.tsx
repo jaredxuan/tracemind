@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Moon, RotateCcw, Sun } from 'lucide-react';
 import {
   PAGE_PAPER_PRESETS,
+  STROKE_SMOOTHING_LIMITS,
+  TOOL_SIZE_LIMITS,
   type PagePaperPreset,
   type PaperBackground,
 } from '../../core/canvas/index.ts';
@@ -219,9 +221,9 @@ export function CanvasPreferencesTab({
             testId="settings-pen-size-slider"
             label="默认钢笔粗细"
             valueText={`${toolSizes.pen}px`}
-            min={1}
-            max={20}
-            step={0.5}
+            min={TOOL_SIZE_LIMITS.pen.min}
+            max={TOOL_SIZE_LIMITS.pen.max}
+            step={TOOL_SIZE_LIMITS.pen.step}
             value={toolSizes.pen}
             onChange={(val) => setToolSize('pen', val)}
           />
@@ -230,9 +232,9 @@ export function CanvasPreferencesTab({
             testId="settings-highlighter-size-slider"
             label="默认荧光笔宽度"
             valueText={`${toolSizes.highlighter}px`}
-            min={6}
-            max={40}
-            step={1}
+            min={TOOL_SIZE_LIMITS.highlighter.min}
+            max={TOOL_SIZE_LIMITS.highlighter.max}
+            step={TOOL_SIZE_LIMITS.highlighter.step}
             value={toolSizes.highlighter}
             onChange={(val) => setToolSize('highlighter', val)}
           />
@@ -241,9 +243,9 @@ export function CanvasPreferencesTab({
             testId="settings-eraser-size-slider"
             label="默认橡皮擦直径"
             valueText={`${toolSizes.eraser}px`}
-            min={8}
-            max={48}
-            step={2}
+            min={TOOL_SIZE_LIMITS.eraser.min}
+            max={TOOL_SIZE_LIMITS.eraser.max}
+            step={TOOL_SIZE_LIMITS.eraser.step}
             value={toolSizes.eraser}
             onChange={(val) => setToolSize('eraser', val)}
           />
@@ -259,9 +261,9 @@ export function CanvasPreferencesTab({
             testId="settings-smoothing-slider"
             label="手抖平滑强度"
             valueText={`${Math.round(strokeSmoothing * 100)}%`}
-            min={0}
-            max={0.9}
-            step={0.05}
+            min={STROKE_SMOOTHING_LIMITS.min}
+            max={STROKE_SMOOTHING_LIMITS.max}
+            step={STROKE_SMOOTHING_LIMITS.step}
             value={strokeSmoothing}
             onChange={setStrokeSmoothing}
           />

@@ -114,7 +114,14 @@ export function SettingsModal() {
           </div>
         </div>
 
-        {settingsTab === 'ai' ? (
+        <div
+          hidden={settingsTab !== 'ai'}
+          className={
+            settingsTab === 'ai'
+              ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+              : 'hidden'
+          }
+        >
           <AiProviderSettingsTab
             key={initialProvider}
             initialProvider={initialProvider}
@@ -124,14 +131,23 @@ export function SettingsModal() {
             baselineStrokeIds={strokes.map((s) => s.id)}
             onClose={closeSettings}
           />
-        ) : (
+        </div>
+
+        <div
+          hidden={settingsTab !== 'canvas'}
+          className={
+            settingsTab === 'canvas'
+              ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+              : 'hidden'
+          }
+        >
           <CanvasPreferencesTab
             pageWidth={pageWidth}
             pageHeight={pageHeight}
             currentBg={currentBg}
             onClose={closeSettings}
           />
-        )}
+        </div>
       </div>
     </div>
   );

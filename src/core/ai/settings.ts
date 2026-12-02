@@ -2,8 +2,12 @@ import {
   BUILTIN_PROVIDERS,
   createCustomProviderDescriptor,
   getBuiltinProvider,
-  isLocalhostUrl,
 } from './providers.ts';
+import {
+  validateEndpointSpecificApiKey,
+  validateEndpointUrl,
+  type ApiKeyValidationResult,
+} from './settingsValidation.ts';
 import {
   AiClientError,
   DEFAULT_AI_PROVIDER,
@@ -14,6 +18,19 @@ import {
   type AiProviderDescriptor,
   type AiProviderId,
 } from './types.ts';
+
+export {
+  isOfficialDeepSeekEndpoint,
+  isOfficialGeminiEndpoint,
+  isOfficialProviderEndpoint,
+  normalizeChatCompletionsEndpoint,
+  validateEndpointUrl,
+  validateGeminiApiKey,
+  validateOpenAiCompatibleKey,
+  type ApiKeyValidationResult,
+  type EndpointValidationResult,
+} from './settingsValidation.ts';
+export { isLocalhostUrl, isPrivateOrLocalHost } from './providers.ts';
 
 export const AI_PROVIDER_STORAGE_KEY = 'tracemind.ai.provider';
 export const AI_PROVIDER_PROFILES_STORAGE_KEY = 'tracemind.ai.profiles.v2';
@@ -35,20 +52,7 @@ export interface StoredProviderProfile {
   readonly supportsVision: boolean;
 }
 
-export interface ApiKeyValidationResult {
-  readonly valid: boolean;
-  readonly normalizedKey: string;
-  readonly error?: string;
-}
-
-export interface EndpointValidationResult {
-  readonly valid: boolean;
-  readonly normalizedEndpoint: string;
-  readonly error?: string;
-}
-
-const GEMINI_KEY_PATTERN = /^AIza[0-9A-Za-z_-]{30,50}$/;
-const SK_KEY_PATTERN = /^sk-[0-9A-Za-z_-]{16,180}$/;
+const memorySessionSecrets = new Map<string, string>();
 
 function safeGetItem(key: string): string {
   try {
@@ -73,6 +77,7 @@ function safeSetItem(key: string, value: string, provider: AiProviderId = 'gemin
 }
 
 function safeRemoveItem(key: string): void {
+  memorySessionSecrets.delete(key);
   try {
     globalThis.localStorage?.removeItem(key);
   } catch {
@@ -83,6 +88,10 @@ function safeRemoveItem(key: string): void {
   } catch {
     // Ignore restricted storage contexts
   }
+}
+
+function shouldPersistApiKeysToLocal(): boolean {
+  return loadRememberApiKeysPref() || typeof globalThis.sessionStorage === 'undefined';
 }
 
 const SESSION_KEY_PREFIX = 'tracemind.ai.sessionKey.';
@@ -124,11 +133,14 @@ export function saveRememberApiKeysPref(remember: boolean): boolean {
 
   if (!remember) {
     for (const [providerId, prof] of Object.entries(profiles)) {
-      if (prof.apiKey && typeof globalThis.sessionStorage !== 'undefined') {
-        try {
-          globalThis.sessionStorage.setItem(`${SESSION_KEY_PREFIX}${providerId}`, prof.apiKey);
-        } catch {
-          // Ignore session quota error
+      if (prof.apiKey) {
+        memorySessionSecrets.set(`${SESSION_KEY_PREFIX}${providerId}`, prof.apiKey);
+        if (typeof globalThis.sessionStorage !== 'undefined') {
+          try {
+            globalThis.sessionStorage.setItem(`${SESSION_KEY_PREFIX}${providerId}`, prof.apiKey);
+          } catch {
+            // Keep cleanly in memorySessionSecrets without touching localStorage
+          }
         }
       }
       profiles[providerId] = { ...prof, apiKey: '' };
@@ -181,6 +193,8 @@ function safeRemoveLegacyLocalKeysOnly(): void {
 }
 
 function readSecretKey(storageKey: string): string {
+  const mem = memorySessionSecrets.get(storageKey)?.trim();
+  if (mem) return mem;
   try {
     const sessVal = globalThis.sessionStorage?.getItem(storageKey)?.trim();
     if (sessVal) return sessVal;
@@ -199,9 +213,9 @@ function writeSecretKey(
     safeRemoveItem(storageKey);
     return;
   }
-  const persistToLocal =
-    loadRememberApiKeysPref() || typeof globalThis.sessionStorage === 'undefined';
+  const persistToLocal = shouldPersistApiKeysToLocal();
   if (persistToLocal) {
+    memorySessionSecrets.delete(storageKey);
     safeSetItem(storageKey, value, provider);
     try {
       globalThis.sessionStorage?.setItem(storageKey, value);
@@ -210,11 +224,18 @@ function writeSecretKey(
     }
     return;
   }
+
+  // Strictly avoid persisting session-only secrets into localStorage when rememberKeys is off
+  memorySessionSecrets.set(storageKey, value);
   try {
-    globalThis.sessionStorage.setItem(storageKey, value);
     globalThis.localStorage?.removeItem(storageKey);
   } catch {
-    safeSetItem(storageKey, value, provider);
+    // Ignore
+  }
+  try {
+    globalThis.sessionStorage.setItem(storageKey, value);
+  } catch {
+    // Retain cleanly in memorySessionSecrets for the active session
   }
 }
 
@@ -345,200 +366,12 @@ function loadAllStoredProfiles(): Record<string, StoredProviderProfile> {
 
 function saveStoredProfile(provider: AiProviderId, profile: StoredProviderProfile): void {
   const all = loadAllStoredProfiles();
-  all[provider] = profile;
-  safeSetItem(AI_PROVIDER_PROFILES_STORAGE_KEY, JSON.stringify(all), provider);
-}
-
-export function normalizeChatCompletionsEndpoint(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, '');
-  if (!trimmed) {
-    return DEFAULT_DEEPSEEK_ENDPOINT;
-  }
-  if (trimmed.endsWith('/chat/completions')) {
-    return trimmed;
-  }
-  return `${trimmed}/chat/completions`;
-}
-
-export function validateEndpointUrl(
-  rawUrl: string,
-  protocol: AiProtocol = 'openai-compatible',
-): EndpointValidationResult {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    return {
-      valid: false,
-      normalizedEndpoint: '',
-      error: '请输入接口请求地址（Endpoint URL）',
-    };
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return {
-      valid: false,
-      normalizedEndpoint: trimmed,
-      error: '请求地址格式无效，请填写完整的 http(s):// URL',
-    };
-  }
-
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return {
-      valid: false,
-      normalizedEndpoint: trimmed,
-      error: '请求地址必须使用 https:// 或 http:// 协议',
-    };
-  }
-
-  // Enforce HTTPS for non-local / non-private LAN endpoints to protect Bearer keys in transit
-  if (parsed.protocol === 'http:' && !isPrivateOrLocalHost(parsed.hostname)) {
-    return {
-      valid: false,
-      normalizedEndpoint: trimmed,
-      error: '出于 API Key 传输安全，公网服务地址必须使用 https://（仅 localhost / 局域网允许 http://）',
-    };
-  }
-
-  const normalized =
-    protocol === 'openai-compatible'
-      ? normalizeChatCompletionsEndpoint(parsed.toString())
-      : parsed.toString().replace(/\/+$/, '');
-
-  return {
-    valid: true,
-    normalizedEndpoint: normalized,
+  const persistToLocal = shouldPersistApiKeysToLocal();
+  all[provider] = {
+    ...profile,
+    apiKey: persistToLocal ? profile.apiKey : '',
   };
-}
-
-export function isPrivateOrLocalHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  if (
-    lower === 'localhost' ||
-    lower === '127.0.0.1' ||
-    lower === '[::1]' ||
-    lower === '::1' ||
-    lower.endsWith('.local')
-  ) {
-    return true;
-  }
-  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower)) return true;
-  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(lower)) return true;
-  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(lower);
-  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
-  return false;
-}
-
-export function isOfficialDeepSeekEndpoint(endpoint: string): boolean {
-  try {
-    const parsed = new URL(endpoint);
-    return parsed.hostname.toLowerCase().endsWith('deepseek.com');
-  } catch {
-    return endpoint.toLowerCase().includes('deepseek.com');
-  }
-}
-
-export function isOfficialGeminiEndpoint(endpoint: string): boolean {
-  if (!endpoint.trim()) return true;
-  try {
-    const parsed = new URL(endpoint);
-    return parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com';
-  } catch {
-    return endpoint.toLowerCase().includes('generativelanguage.googleapis.com');
-  }
-}
-
-const OFFICIAL_SK_PROVIDER_HOSTS: Readonly<Record<string, string>> = {
-  deepseek: 'deepseek.com',
-  openai: 'api.openai.com',
-  siliconflow: 'siliconflow.cn',
-  openrouter: 'openrouter.ai',
-  moonshot: 'moonshot.cn',
-  qwen: 'aliyuncs.com',
-};
-
-export function isOfficialProviderEndpoint(
-  providerId: AiProviderId,
-  endpoint: string,
-): boolean {
-  const expectedDomain = OFFICIAL_SK_PROVIDER_HOSTS[providerId];
-  if (!expectedDomain) {
-    return false;
-  }
-  if (!endpoint.trim()) {
-    return true;
-  }
-  try {
-    const host = new URL(endpoint).hostname.toLowerCase();
-    return host === expectedDomain || host.endsWith(`.${expectedDomain}`);
-  } catch {
-    return endpoint.toLowerCase().includes(expectedDomain);
-  }
-}
-
-export function validateGeminiApiKey(rawKey: string): ApiKeyValidationResult {
-  const normalizedKey = rawKey.trim();
-  if (!normalizedKey) {
-    return { valid: false, normalizedKey: '', error: '请输入 Gemini API Key' };
-  }
-  if (/\s/.test(normalizedKey)) {
-    return { valid: false, normalizedKey, error: 'API Key 不能包含空格或换行符' };
-  }
-  if (!GEMINI_KEY_PATTERN.test(normalizedKey)) {
-    return {
-      valid: false,
-      normalizedKey,
-      error: 'API Key 格式无效：Google Gemini Key 应以 "AIza" 开头且长度约 39 个字符',
-    };
-  }
-  return { valid: true, normalizedKey };
-}
-
-export function validateOpenAiCompatibleKey(
-  rawKey: string,
-  endpoint = DEFAULT_DEEPSEEK_ENDPOINT,
-  providerId: AiProviderId = 'deepseek',
-): ApiKeyValidationResult {
-  const normalizedKey = rawKey.trim();
-  const isOptionalKey = providerId === 'ollama' || isLocalhostUrl(endpoint);
-
-  if (!normalizedKey) {
-    if (isOptionalKey) {
-      return { valid: true, normalizedKey: '' };
-    }
-    return { valid: false, normalizedKey: '', error: '请输入 API Key' };
-  }
-
-  if (/\s/.test(normalizedKey)) {
-    return { valid: false, normalizedKey, error: 'API Key 不能包含空格或换行符' };
-  }
-
-  const requireSkPrefix =
-    isOfficialDeepSeekEndpoint(endpoint) ||
-    isOfficialProviderEndpoint(providerId, endpoint);
-
-  if (requireSkPrefix) {
-    if (!SK_KEY_PATTERN.test(normalizedKey)) {
-      return {
-        valid: false,
-        normalizedKey,
-        error: 'API Key 格式无效：应以 "sk-" 开头（至少 19 个字符）',
-      };
-    }
-    return { valid: true, normalizedKey };
-  }
-
-  // Zhipu GLM (`id.secret`), custom proxy relays, or local providers may use arbitrary tokens
-  if (normalizedKey.length < 8) {
-    return {
-      valid: false,
-      normalizedKey,
-      error: 'API Key 长度过短（至少 8 个字符）',
-    };
-  }
-
-  return { valid: true, normalizedKey };
+  safeSetItem(AI_PROVIDER_PROFILES_STORAGE_KEY, JSON.stringify(all), provider);
 }
 
 export function validateApiKeyForProvider(
@@ -550,31 +383,12 @@ export function validateApiKeyForProvider(
   const desc = resolveProviderDescriptor(provider);
   const protocol = protocolOverride ?? desc.protocol;
   const resolvedEndpoint = endpoint ?? desc.defaultEndpoint;
-  if (protocol === 'gemini-native') {
-    if (isOfficialGeminiEndpoint(resolvedEndpoint)) {
-      return validateGeminiApiKey(rawKey);
-    }
-    // Custom Gemini proxy / relay endpoints may use non-AIza bearer/proxy keys or optional localhost keys
-    const trimmed = rawKey.trim();
-    if (!trimmed && isLocalhostUrl(resolvedEndpoint)) {
-      return { valid: true, normalizedKey: '' };
-    }
-    if (!trimmed) {
-      return { valid: false, normalizedKey: '', error: '请输入 API Key' };
-    }
-    if (/\s/.test(trimmed)) {
-      return { valid: false, normalizedKey: trimmed, error: 'API Key 不能包含空格或换行符' };
-    }
-    if (trimmed.length < 8) {
-      return { valid: false, normalizedKey: trimmed, error: 'API Key 长度过短（至少 8 个字符）' };
-    }
-    return { valid: true, normalizedKey: trimmed };
-  }
-  return validateOpenAiCompatibleKey(
-    rawKey,
-    resolvedEndpoint,
+  return validateEndpointSpecificApiKey({
     provider,
-  );
+    rawKey,
+    endpoint: resolvedEndpoint,
+    protocol,
+  });
 }
 
 export function maskApiKey(apiKey: string): string {
@@ -700,8 +514,9 @@ export function saveStoredModel(
   }
 
   const current = loadProviderConfig(provider);
+  const persistToLocal = shouldPersistApiKeysToLocal();
   saveStoredProfile(provider, {
-    apiKey: current.apiKey,
+    apiKey: persistToLocal ? current.apiKey : '',
     endpoint: current.endpoint,
     model: normalized,
     supportsVision: current.supportsVision,

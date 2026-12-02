@@ -1,3 +1,4 @@
+import { computeObjectBoundingBox, getTextAnnotationBounds } from '../canvas/objects.ts';
 import type { Point, Stroke, StrokeTool } from '../canvas/types.ts';
 import { GRID_COLS, GRID_COLUMN_LABELS, GRID_ROWS } from './gridSnapshot.ts';
 
@@ -203,8 +204,92 @@ function describeStroke(
   width: number,
   height: number,
 ): StrokeGeometryDescriptor | null {
-  if (stroke.points.length === 0) {
+  if (stroke.points.length === 0 && !stroke.textAnnotation && !stroke.shape) {
     return null;
+  }
+
+  if (stroke.textAnnotation) {
+    const ann = stroke.textAnnotation;
+    const rawBox = getTextAnnotationBounds(ann);
+    const minX = Math.round(rawBox.minX);
+    const minY = Math.round(rawBox.minY);
+    const maxX = Math.round(rawBox.maxX);
+    const maxY = Math.round(rawBox.maxY);
+    const pt = { x: Math.round(ann.x), y: Math.round(ann.y) };
+    const cell = mapPointToGridCell(pt.x, pt.y, width, height);
+    return {
+      index,
+      id: stroke.id,
+      tool: stroke.style.tool,
+      color: stroke.style.color,
+      shape: 'dot',
+      start: pt,
+      end: pt,
+      bbox: {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+      },
+      gridStartCell: cell,
+      gridEndCell: cell,
+      lengthPx: 0,
+      angleDeg: 0,
+      vertices: [pt],
+    };
+  }
+
+  if (stroke.shape && stroke.points.length === 0) {
+    const sh = stroke.shape;
+    const rawBox = computeObjectBoundingBox(stroke);
+    const minX = Math.round(rawBox.minX);
+    const minY = Math.round(rawBox.minY);
+    const maxX = Math.round(rawBox.maxX);
+    const maxY = Math.round(rawBox.maxY);
+    const start = { x: Math.round(sh.x), y: Math.round(sh.y) };
+    const end = { x: Math.round(sh.x + sh.width), y: Math.round(sh.y + sh.height) };
+    const isLine = sh.kind === 'line' || sh.kind === 'arrow';
+    const shapeKind: RecognizedStrokeShape = isLine
+      ? Math.abs(sh.height) <= Math.abs(sh.width) * 0.22
+        ? 'horizontal-line'
+        : Math.abs(sh.width) <= Math.abs(sh.height) * 0.22
+          ? 'vertical-line'
+          : 'diagonal-line'
+      : sh.kind === 'ellipse'
+        ? 'closed-loop'
+        : 'closed-polygon';
+    const vertices: Point[] = isLine
+      ? [start, end]
+      : [
+          { x: minX, y: minY },
+          { x: maxX, y: minY },
+          { x: maxX, y: maxY },
+          { x: minX, y: maxY },
+        ];
+    return {
+      index,
+      id: stroke.id,
+      tool: stroke.style.tool,
+      color: stroke.style.color,
+      shape: shapeKind,
+      start,
+      end,
+      bbox: {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+      },
+      gridStartCell: mapPointToGridCell(start.x, start.y, width, height),
+      gridEndCell: mapPointToGridCell(end.x, end.y, width, height),
+      lengthPx: Math.round(Math.hypot(sh.width, sh.height)),
+      angleDeg: Math.round((Math.atan2(sh.height, sh.width) * 180) / Math.PI),
+      vertices,
+    };
   }
 
   const rawPts: Point[] = stroke.points.map((p) => ({ x: p.x, y: p.y }));
@@ -361,7 +446,8 @@ export function buildStrokeGeometrySummary(
   const junctions = detectEndpointJunctions(descriptors, safeWidth, safeHeight);
 
   const maxDescribed = 32;
-  const shownDescriptors = descriptors.slice(0, maxDescribed);
+  const shownDescriptors =
+    descriptors.length > maxDescribed ? descriptors.slice(-maxDescribed) : descriptors;
 
   const lines: string[] = [
     `Canvas Space: ${safeWidth}x${safeHeight}px | Reference Grid: 10x10 (cols A-J = ${(safeWidth / GRID_COLS).toFixed(1)}px/col, rows 1-10 = ${(safeHeight / GRID_ROWS).toFixed(1)}px/row)`,
@@ -401,7 +487,9 @@ export function buildStrokeGeometrySummary(
   }
 
   if (descriptors.length > maxDescribed) {
-    lines.push(`... (${descriptors.length - maxDescribed} additional minor strokes omitted)`);
+    lines.push(
+      `... (${descriptors.length - maxDescribed} earlier strokes omitted; showing latest ${shownDescriptors.length})`,
+    );
   }
 
   if (junctions.length > 0) {

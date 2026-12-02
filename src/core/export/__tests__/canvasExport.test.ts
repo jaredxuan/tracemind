@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computeStrokeBoundingBox } from '../../canvas/eraser.ts';
 import type { FolderDocument, PageDocument, Stroke } from '../../canvas/types.ts';
+import { buildAiOverlaySvgFragment } from '../aiOverlayExport.ts';
 import {
   exportPageToSvgString,
   parseWorkspaceBackup,
@@ -193,5 +194,82 @@ describe('canvasExport utilities', () => {
     );
     const parsed = parseWorkspaceBackupBundle(json);
     expect(parsed.pages[0]?.strokes[0]?.textAnnotation?.fontSize).toBe(96);
+  });
+
+  it('preserves empty-points textAnnotation and shape objects on JSON backup roundtrip', () => {
+    const emptyPointText: Stroke = {
+      id: 'txt-no-pts',
+      pageId: 'page-orig-1',
+      points: [],
+      style: { tool: 'pen', color: '#18181b', size: 4, opacity: 1 },
+      bbox: { minX: 90, minY: 140, maxX: 210, maxY: 170 },
+      createdAt: 100,
+      textAnnotation: {
+        text: '纯文本标注无 points',
+        x: 100,
+        y: 150,
+        fontSize: 18,
+        color: '#0284c7',
+        align: 'left',
+      },
+    };
+    const emptyPointRect: Stroke = {
+      id: 'rect-no-pts',
+      pageId: 'page-orig-1',
+      points: [],
+      style: { tool: 'pen', color: '#18181b', size: 3, opacity: 1 },
+      bbox: { minX: 300, minY: 200, maxX: 460, maxY: 320 },
+      createdAt: 101,
+      shape: { kind: 'rect', x: 300, y: 200, width: 160, height: 120, filled: true },
+    };
+
+    const json = serializeWorkspaceBackup(
+      [{ page: samplePage(), strokes: [emptyPointText, emptyPointRect] }],
+      'page',
+    );
+    const parsed = parseWorkspaceBackupBundle(json);
+    expect(parsed.pages[0]?.strokes).toHaveLength(2);
+    expect(parsed.pages[0]?.strokes[0]?.textAnnotation?.text).toBe('纯文本标注无 points');
+    expect(parsed.pages[0]?.strokes[0]?.textAnnotation?.align).toBe('left');
+    expect(parsed.pages[0]?.strokes[1]?.shape?.kind).toBe('rect');
+    expect(parsed.pages[0]?.strokes[1]?.shape?.filled).toBe(true);
+  });
+
+  it('uses high-contrast dark numerals on light anchor badge fills in dark mode SVG export', () => {
+    const darkSvg = buildAiOverlaySvgFragment(1000, 600, 'dark', '#1e2126', {
+      defaultColor: '#f4f4f5',
+      traceAnchors: [
+        {
+          id: 'a-light',
+          number: 1,
+          x: 200,
+          y: 200,
+          radius: 36,
+          title: '浅色高亮',
+          detail: '暗色主题反差验证',
+          color: '#18181b',
+          stepIndex: 0,
+        },
+        {
+          id: 'a-dark',
+          number: 2,
+          x: 400,
+          y: 200,
+          radius: 36,
+          title: '深蓝描边',
+          detail: '白字反差验证',
+          color: '#0284c7',
+          stepIndex: 1,
+        },
+      ],
+      tracePaths: [],
+      traceLabels: [],
+    });
+
+    // `#18181b` resolves to `#f4f4f5` in dark theme, so badge numeral switches to `#18181b`
+    expect(darkSvg).toContain('fill="#f4f4f5"');
+    expect(darkSvg).toContain('fill="#18181b"');
+    // `#0284c7` stays dark enough to keep crisp white `#ffffff` numeral
+    expect(darkSvg).toContain('fill="#ffffff"');
   });
 });

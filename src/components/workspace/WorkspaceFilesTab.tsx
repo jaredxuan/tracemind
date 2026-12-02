@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Check,
   ChevronDown,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   PAGE_PAPER_PRESETS,
+  loadDecodedImagesForPage,
   resolvePageDimensions,
   type FolderDocument,
   type PageDocument,
@@ -86,9 +87,25 @@ export function WorkspaceFilesTab({
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingFolderName, setEditingFolderName] = useState('');
   const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
+  const [thumbDecodeTick, setThumbDecodeTick] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const skipBlurCommitRef = useRef(false);
+
+  // Warm decoded cache for pages containing screenshots so non-active cards render actual thumbnails
+  useEffect(() => {
+    const allRefs = pages.flatMap((page) => page.referenceImages ?? []);
+    if (allRefs.length === 0) return;
+    let cancelled = false;
+    void loadDecodedImagesForPage(allRefs).then((decoded) => {
+      if (!cancelled && decoded.length > 0) {
+        setThumbDecodeTick((tick) => tick + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pages]);
 
   const activeFilter: 'all' | 'root' | string =
     folderFilter !== 'all' &&
@@ -135,6 +152,7 @@ export function WorkspaceFilesTab({
   }, [filteredPages, folders]);
 
   const thumbnailsByPage = useMemo(() => {
+    void thumbDecodeTick;
     const map: Record<string, string> = {};
     for (const page of pages) {
       const pageStrokes = allStrokesByPage[page.id] ?? [];
@@ -143,12 +161,15 @@ export function WorkspaceFilesTab({
         sourceWidth: dims.pageWidth,
         sourceHeight: dims.pageHeight,
         strokes: pageStrokes,
+        ...(page.referenceImages && page.referenceImages.length > 0
+          ? { referenceImages: page.referenceImages }
+          : {}),
         background: page.background,
         theme,
       });
     }
     return map;
-  }, [allStrokesByPage, pages, theme]);
+  }, [allStrokesByPage, pages, theme, thumbDecodeTick]);
 
   const handleCreateCustomFile = async (e: FormEvent) => {
     e.preventDefault();

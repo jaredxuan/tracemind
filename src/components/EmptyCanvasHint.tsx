@@ -12,6 +12,7 @@ export function EmptyCanvasHint() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const strokesCount = useCanvasStore((s) => s.strokes.length);
+  const isLoadingPage = useCanvasStore((s) => s.isLoadingPage);
   const pages = useCanvasStore((s) => s.pages);
   const activePageId = useCanvasStore((s) => s.activePageId);
   const importPageImage = useCanvasStore((s) => s.importPageImage);
@@ -24,7 +25,7 @@ export function EmptyCanvasHint() {
   const hasImages = (activePage?.referenceImages?.length ?? 0) > 0;
   const hasSession = Boolean(sessionsByPage[activePageId]);
 
-  if (strokesCount > 0 || hasImages || hasSession || scanStatus === 'scanning') {
+  if (isLoadingPage || strokesCount > 0 || hasImages || hasSession || scanStatus === 'scanning') {
     return null;
   }
 

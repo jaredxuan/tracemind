@@ -75,10 +75,108 @@ export function isValidSvgPathData(d: string): boolean {
   return SVG_PATH_DATA_PATTERN.test(trimmed);
 }
 
+function extractBalancedJsonObjects(source: string): string[] {
+  const results: string[] = [];
+  let cursor = 0;
+
+  while (cursor < source.length) {
+    const start = source.indexOf('{', cursor);
+    if (start === -1) break;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+
+    for (let i = start; i < source.length; i += 1) {
+      const ch = source[i]!;
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+
+    if (end !== -1) {
+      results.push(source.slice(start, end + 1));
+      cursor = end + 1;
+    } else {
+      cursor = start + 1;
+    }
+  }
+
+  return results;
+}
+
+function tryPickValidJsonObject(candidates: readonly string[]): string | null {
+  let firstValidObject: string | null = null;
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        continue;
+      }
+      if ('diagnosis' in parsed) {
+        return candidate;
+      }
+      if (firstValidObject === null) {
+        firstValidObject = candidate;
+      }
+    } catch {
+      // Ignore malformed prose-brace snippet and try next candidate
+    }
+  }
+  return firstValidObject;
+}
+
 export function stripJsonCodeFence(text: string): string {
-  const trimmed = text.trim();
-  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return fenceMatch?.[1]?.trim() ?? trimmed;
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const anchoredMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(withoutThink);
+  if (anchoredMatch?.[1]) {
+    const inner = anchoredMatch[1].trim();
+    const fromInner = tryPickValidJsonObject([inner, ...extractBalancedJsonObjects(inner)]);
+    if (fromInner) return fromInner;
+    return inner;
+  }
+
+  const fenceCandidates: string[] = [];
+  for (const m of withoutThink.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)) {
+    const block = m[1]?.trim();
+    if (block) {
+      fenceCandidates.push(block, ...extractBalancedJsonObjects(block));
+    }
+  }
+  const fromFences = tryPickValidJsonObject(fenceCandidates);
+  if (fromFences) {
+    return fromFences;
+  }
+
+  const extracted = tryPickValidJsonObject([
+    withoutThink,
+    ...extractBalancedJsonObjects(withoutThink),
+  ]);
+  if (extracted) {
+    return extracted;
+  }
+
+  return withoutThink;
 }
 
 type SvgNumericRole = 'x' | 'y' | 'flag';

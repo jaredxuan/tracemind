@@ -5,7 +5,7 @@ import { computeCanvasAnchorContext } from '../../vision/strokeSummary.ts';
 import { resolveScanAnchors } from '../anchorSynthesis.ts';
 import { convertTraceToCanvasStrokes } from '../commitToCanvas.ts';
 import { buildUnifiedScanInstruction } from '../prompts.ts';
-import { computeBalancedTier, parseStructuredScanJson } from '../responseParser.ts';
+import { computeBalancedTier, parseStructuredScanJson, stripJsonCodeFence } from '../responseParser.ts';
 
 describe('3-tier Socratic response parser & prompts', () => {
   it('parses explicit tier and hint fields accurately', () => {
@@ -385,5 +385,48 @@ describe('3-tier Socratic response parser & prompts', () => {
     expect(parsed.traceAnchors).toEqual([]);
     expect(parsed.tracePaths).toEqual([]);
     expect(parsed.traceLabels).toEqual([]);
+  });
+
+  it('extracts outermost balanced JSON objects from noisy VLM prose, think blocks, and embedded LaTeX braces', () => {
+    const noisyRaw = [
+      '<think>先在脑内梳理一下 {辅助草稿} 和面积比。</think>',
+      '好的，我来帮你分析这道几何题（参考坐标范围 {100..900}）：',
+      '',
+      '```json',
+      JSON.stringify({
+        diagnosis: '过点 $A$ 作高线，由面积公式 $S = \\frac{1}{2} BC \\cdot AH$ 得 $AH = 6$。',
+        traceAnchors: [
+          {
+            number: 1,
+            x: 420,
+            y: 360,
+            radius: 38,
+            title: '高线垂足 H',
+            detail: '满足 $AH = \\frac{6\\sqrt{2}}{\\sqrt{2}} = 6$',
+            stepIndex: 0,
+          },
+        ],
+        tracePaths: [],
+        traceLabels: [],
+      }),
+      '```',
+      '',
+      '希望上述解答对你有帮助，欢迎继续追问！',
+    ].join('\n');
+
+    const extracted = stripJsonCodeFence(noisyRaw);
+    expect(extracted.startsWith('{')).toBe(true);
+    expect(extracted.endsWith('}')).toBe(true);
+
+    const parsed = parseStructuredScanJson(noisyRaw, 'qwen', 'stem-solver', 'qwen-vl-max');
+    expect(parsed.diagnosis).toContain('\\frac{1}{2}');
+    expect(parsed.traceAnchors?.[0]?.detail).toContain('\\frac{6\\sqrt{2}}{\\sqrt{2}}');
+
+    // Bare prose-wrapped JSON without code fences + escaped quotes & braces inside strings
+    const bareNoisy =
+      '分析结果如下： {"diagnosis":"提示 \\"关键边\\"：$x^{2} + y_{1} = r^{2}$","traceAnchors":[{"number":1,"x":240,"y":180,"title":"圆心","detail":"半径 $r^{2}$","stepIndex":0}],"tracePaths":[],"traceLabels":[]} 以上请查收。';
+    const bareParsed = parseStructuredScanJson(bareNoisy, 'openai', 'stem-solver', 'gpt-4o');
+    expect(bareParsed.diagnosis).toContain('r^{2}');
+    expect(bareParsed.traceAnchors?.[0]?.title).toBe('圆心');
   });
 });

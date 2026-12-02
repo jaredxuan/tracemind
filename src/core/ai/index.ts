@@ -50,6 +50,7 @@ export {
   getBuiltinProvider,
   inferModelSupportsVision,
   isLocalhostUrl,
+  isPrivateOrLocalHost,
 } from './providers.ts';
 
 export {
@@ -69,7 +70,6 @@ export {
   isOfficialDeepSeekEndpoint,
   isOfficialGeminiEndpoint,
   isOfficialProviderEndpoint,
-  isPrivateOrLocalHost,
   listAllProviders,
   loadActiveProvider,
   loadCustomProviders,

@@ -1,11 +1,13 @@
 export {
   buildSvgPathFromPoints,
+  evaluateAnchorZonePractice,
   evaluateSampledPointSets,
   evaluateTracing,
   normalizeDistanceToScore,
   resamplePolyline,
   resampleUserStrokes,
   sampleSvgReferencePaths,
+  type AnchorZonePracticeEvaluation,
   type DeviatedSegment,
   type ReferenceSamplePoint,
   type ResampledUserPoint,

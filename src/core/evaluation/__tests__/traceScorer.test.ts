@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { TracePathStep } from '../../ai/types.ts';
+import type { TraceAnchorItem, TracePathStep } from '../../ai/types.ts';
 import { computeStrokeBoundingBox } from '../../canvas/eraser.ts';
 import type { Point, Stroke, StrokePoint } from '../../canvas/types.ts';
 import {
+  evaluateAnchorZonePractice,
   evaluateTracing,
   normalizeDistanceToScore,
   resamplePolyline,
@@ -238,5 +239,56 @@ describe('traceScorer Chamfer evaluation & deviation detection', () => {
     expect(normalizeDistanceToScore(10)).toBeGreaterThan(normalizeDistanceToScore(25));
     expect(normalizeDistanceToScore(500)).toBe(0);
     expect(normalizeDistanceToScore(Infinity)).toBe(0);
+  });
+
+  it('evaluates pure-anchor zone fit score and coverage cleanly when tracePaths is empty', () => {
+    const anchors: readonly TraceAnchorItem[] = [
+      {
+        id: 'anc-1',
+        number: 1,
+        x: 200,
+        y: 200,
+        radius: 36,
+        title: '顶点 A',
+        detail: '过 A 作高',
+        stepIndex: 0,
+      },
+      {
+        id: 'anc-2',
+        number: 2,
+        x: 500,
+        y: 400,
+        radius: 36,
+        title: '垂足 H',
+        detail: '落于底边 BC',
+        stepIndex: 1,
+      },
+    ];
+
+    const emptyEval = evaluateAnchorZonePractice([], anchors);
+    expect(emptyEval.hasUserStrokes).toBe(false);
+    expect(emptyEval.totalAnchors).toBe(2);
+    expect(emptyEval.coveredAnchors).toBe(0);
+
+    // Draw a practice stroke landing right inside anchor #1 spotlight
+    const hitOne = makeUserStroke('u-anc-1', [
+      { x: 192, y: 196 },
+      { x: 208, y: 204 },
+    ]);
+    const partialEval = evaluateAnchorZonePractice([hitOne], anchors);
+    expect(partialEval.hasUserStrokes).toBe(true);
+    expect(partialEval.coveredAnchors).toBe(1);
+    expect(partialEval.coverageRatio).toBeCloseTo(0.5, 2);
+    expect(partialEval.score).toBeGreaterThanOrEqual(75);
+
+    // Add second stroke landing inside anchor #2 spotlight -> full 2/2 coverage & high fit
+    const hitTwo = makeUserStroke('u-anc-2', [
+      { x: 495, y: 396 },
+      { x: 506, y: 405 },
+    ]);
+    const fullEval = evaluateAnchorZonePractice([hitOne, hitTwo], anchors);
+    expect(fullEval.coveredAnchors).toBe(2);
+    expect(fullEval.coverageRatio).toBe(1);
+    expect(fullEval.score).toBeGreaterThanOrEqual(95);
   });
 });

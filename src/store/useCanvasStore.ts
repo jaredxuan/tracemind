@@ -6,6 +6,8 @@ import {
   HIGHLIGHTER_PALETTE,
   HistoryManager,
   LIGHT_INK_PALETTE,
+  STROKE_SMOOTHING_LIMITS,
+  TOOL_SIZE_LIMITS,
   clampViewport,
   computeFitPageViewport,
   isShapeTool,
@@ -533,13 +535,14 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     },
 
     setToolSize: (tool, size) => {
-      const clamped = Math.max(1, Math.min(72, size));
       const sizeKey: keyof ToolSizes =
         tool === 'highlighter' || tool === 'eraser'
           ? tool
           : isShapeTool(tool)
             ? 'shape'
             : 'pen';
+      const limits = TOOL_SIZE_LIMITS[sizeKey];
+      const clamped = Math.max(limits.min, Math.min(limits.max, size));
       set((state) => ({
         toolSizes: {
           ...state.toolSizes,
@@ -583,7 +586,10 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => {
     },
 
     setStrokeSmoothing: (strokeSmoothing) => {
-      const clamped = Math.max(0.15, Math.min(0.85, strokeSmoothing));
+      const clamped = Math.max(
+        STROKE_SMOOTHING_LIMITS.min,
+        Math.min(STROKE_SMOOTHING_LIMITS.max, strokeSmoothing),
+      );
       set({ strokeSmoothing: clamped });
       persistPreferences();
     },

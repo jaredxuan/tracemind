@@ -134,7 +134,53 @@ export const DEFAULT_TOOL_SIZES: ToolSizes = {
   pen: 4,
   highlighter: 22,
   eraser: 18,
+  shape: 4,
 };
+
+export interface ToolSizeRangeSpec {
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly presets: readonly number[];
+  readonly label: string;
+}
+
+export const TOOL_SIZE_LIMITS: Record<keyof ToolSizes, ToolSizeRangeSpec> = {
+  pen: {
+    min: 1.5,
+    max: 20,
+    step: 0.5,
+    presets: [2, 4, 8, 14],
+    label: '钢笔粗细',
+  },
+  highlighter: {
+    min: 10,
+    max: 48,
+    step: 1,
+    presets: [14, 22, 32, 42],
+    label: '荧光笔宽度',
+  },
+  eraser: {
+    min: 8,
+    max: 56,
+    step: 2,
+    presets: [12, 20, 32, 46],
+    label: '橡皮擦直径',
+  },
+  shape: {
+    min: 1.5,
+    max: 16,
+    step: 0.5,
+    presets: [2, 3, 5, 8],
+    label: '图形线宽',
+  },
+};
+
+export const STROKE_SMOOTHING_LIMITS = {
+  min: 0.15,
+  max: 0.85,
+  step: 0.05,
+} as const;
 
 export const PEN_HIGHLIGHTER_DEFAULT_OPACITY: Record<StrokeTool, number> = {
   pen: 1,

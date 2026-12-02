@@ -78,4 +78,52 @@ describe('strokeSummary geometric extraction', () => {
     expect(summary.promptText).toContain('求斜边高线');
     expect(summary.promptText).toContain('Detected Connected Vertex Junctions');
   });
+
+  it('describes empty-points textAnnotation/shape objects and retains the latest 32 strokes when truncated', () => {
+    const emptyPointText: Stroke = {
+      id: 'txt-latest',
+      pageId: 'page-1',
+      points: [],
+      style: { tool: 'pen', color: '#18181b', size: 3, opacity: 1 },
+      bbox: { minX: 480, minY: 280, maxX: 600, maxY: 320 },
+      createdAt: 999,
+      textAnnotation: {
+        text: '关键直角点 H',
+        x: 520,
+        y: 300,
+        fontSize: 18,
+        color: '#0284c7',
+      },
+    };
+    const emptyPointShape: Stroke = {
+      id: 'shape-latest',
+      pageId: 'page-1',
+      points: [],
+      style: { tool: 'pen', color: '#18181b', size: 3, opacity: 1 },
+      bbox: { minX: 600, minY: 200, maxX: 740, maxY: 320 },
+      createdAt: 1000,
+      shape: { kind: 'rect', x: 600, y: 200, width: 140, height: 120 },
+    };
+
+    const manyStrokes: Stroke[] = Array.from({ length: 34 }, (_, idx) =>
+      makeStroke(`s-${idx + 1}`, [
+        { x: 40 + idx * 10, y: 100 },
+        { x: 80 + idx * 10, y: 100 },
+      ]),
+    );
+    manyStrokes.push(emptyPointText, emptyPointShape);
+
+    const summary = buildStrokeGeometrySummary({
+      strokes: manyStrokes,
+      width: 1000,
+      height: 800,
+    });
+
+    expect(summary.strokeCount).toBe(36);
+    expect(summary.promptText).toContain('4 earlier strokes omitted; showing latest 32');
+    expect(summary.promptText).not.toContain('- #1 [');
+    expect(summary.promptText).not.toContain('- #4 [');
+    expect(summary.promptText).toContain('text-annotation "关键直角点 H"');
+    expect(summary.promptText).toContain('[shape rect, x=600, y=200');
+  });
 });

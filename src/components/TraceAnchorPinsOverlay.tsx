@@ -1,6 +1,12 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { TraceAnchorItem } from '../core/ai/index.ts';
-import { pageToScreen, resolveStrokeDisplayColor, type ThemeMode, type ViewportState } from '../core/canvas/index.ts';
+import {
+  pageToScreen,
+  pickContrastingInkColor,
+  resolveStrokeDisplayColor,
+  type ThemeMode,
+  type ViewportState,
+} from '../core/canvas/index.ts';
 import type { AiSpatialOffset } from '../store/traceStoreHelpers.ts';
 
 export interface TraceAnchorPinsOverlayProps {
@@ -18,7 +24,7 @@ export interface TraceAnchorPinsOverlayProps {
 
 /**
  * Interactive numbered spatial callout anchors (① ② ③) rendered cleanly in screen space
- * with region spotlight halos and manual drag-to-align gestures.
+ * with region spotlight halos and zero-lag local drag previews committed on pointerup.
  */
 export function TraceAnchorPinsOverlay({
   anchors,
@@ -32,6 +38,12 @@ export function TraceAnchorPinsOverlay({
   onTogglePinStep,
   onAnchorOffsetChange,
 }: TraceAnchorPinsOverlayProps) {
+  const [dragPreview, setDragPreview] = useState<{
+    readonly anchorId: string;
+    readonly dx: number;
+    readonly dy: number;
+  } | null>(null);
+
   const anchorDragRef = useRef<{
     readonly anchor: TraceAnchorItem;
     readonly pointerId: number;
@@ -39,15 +51,19 @@ export function TraceAnchorPinsOverlay({
     readonly startClientY: number;
     readonly baseDx: number;
     readonly baseDy: number;
+    currentDx: number;
+    currentDy: number;
     moved: boolean;
   } | null>(null);
 
   return (
     <>
       {anchors.map((anchor, index) => {
-        const offset = anchorOffsets?.[anchor.id];
-        const resolvedX = anchor.x + (offset?.dx ?? 0);
-        const resolvedY = anchor.y + (offset?.dy ?? 0);
+        const storedOffset = anchorOffsets?.[anchor.id];
+        const effectiveOffset =
+          dragPreview && dragPreview.anchorId === anchor.id ? dragPreview : storedOffset;
+        const resolvedX = anchor.x + (effectiveOffset?.dx ?? 0);
+        const resolvedY = anchor.y + (effectiveOffset?.dy ?? 0);
         const screenPt = pageToScreen(resolvedX, resolvedY, viewport);
         const isHighlighted = activeStepHighlight === anchor.stepIndex;
         const isDimmed = activeStepHighlight !== null && !isHighlighted;
@@ -56,6 +72,7 @@ export function TraceAnchorPinsOverlay({
           Math.min(136, Math.round((anchor.radius ?? 36) * 2 * viewport.scale)),
         );
         const accentColor = resolveStrokeDisplayColor(anchor.color ?? defaultStrokeColor, theme);
+        const highlightedInk = pickContrastingInkColor(accentColor);
 
         return (
           <div
@@ -94,13 +111,17 @@ export function TraceAnchorPinsOverlay({
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.preventDefault();
+                const baseDx = storedOffset?.dx ?? 0;
+                const baseDy = storedOffset?.dy ?? 0;
                 anchorDragRef.current = {
                   anchor,
                   pointerId: e.pointerId,
                   startClientX: e.clientX,
                   startClientY: e.clientY,
-                  baseDx: offset?.dx ?? 0,
-                  baseDy: offset?.dy ?? 0,
+                  baseDx,
+                  baseDy,
+                  currentDx: baseDx,
+                  currentDy: baseDy,
                   moved: false,
                 };
                 try {
@@ -125,30 +146,44 @@ export function TraceAnchorPinsOverlay({
                   const dy =
                     drag.baseDy +
                     (e.clientY - drag.startClientY) / Math.max(0.1, viewport.scale);
-                  onAnchorOffsetChange(drag.anchor.id, dx, dy);
+                  drag.currentDx = dx;
+                  drag.currentDy = dy;
+                  setDragPreview({ anchorId: drag.anchor.id, dx, dy });
                 }
               }}
               onPointerUp={(e) => {
                 const drag = anchorDragRef.current;
                 if (!drag || drag.pointerId !== e.pointerId) return;
                 anchorDragRef.current = null;
+                setDragPreview(null);
                 e.stopPropagation();
-                if (!drag.moved) {
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // Ignore
+                }
+                if (drag.moved) {
+                  onAnchorOffsetChange(drag.anchor.id, drag.currentDx, drag.currentDy);
+                } else {
                   onTogglePinStep(drag.anchor.stepIndex);
                 }
               }}
               onPointerCancel={(e) => {
                 if (anchorDragRef.current?.pointerId === e.pointerId) {
                   anchorDragRef.current = null;
+                  setDragPreview(null);
                 }
               }}
               style={{
                 backgroundColor: isHighlighted ? accentColor : undefined,
                 borderColor: isHighlighted ? accentColor : undefined,
+                color: isHighlighted ? highlightedInk : undefined,
               }}
               className={`pointer-events-auto relative flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold tabular-nums shadow-md border-2 transition-all duration-150 cursor-grab active:cursor-grabbing ${
                 isHighlighted
-                  ? 'scale-125 text-white ring-4 ring-black/10 dark:ring-white/20'
+                  ? 'scale-125 ring-4 ring-black/10 dark:ring-white/20'
                   : 'bg-white text-zinc-900 border-zinc-900 hover:scale-110 dark:bg-zinc-900 dark:text-zinc-100 dark:border-zinc-100'
               }`}
             >

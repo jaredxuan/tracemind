@@ -1,3 +1,4 @@
+import type { MutableRefObject } from 'react';
 import { ImagePlus } from 'lucide-react';
 import {
   isShapeTool,
@@ -6,11 +7,10 @@ import {
   type ThemeMode,
   type ToolSizes,
 } from '../core/canvas/index.ts';
-import type { CursorPreview } from './canvasViewportHelpers.ts';
 
 export interface CanvasCursorOverlayProps {
   readonly isDragOverImage: boolean;
-  readonly cursor: CursorPreview;
+  readonly cursorElRef: MutableRefObject<HTMLDivElement | null>;
   readonly isSpacePressed: boolean;
   readonly isPanning: boolean;
   readonly isFocusMode: boolean;
@@ -23,7 +23,7 @@ export interface CanvasCursorOverlayProps {
 
 export function CanvasCursorOverlay({
   isDragOverImage,
-  cursor,
+  cursorElRef,
   isSpacePressed,
   isPanning,
   isFocusMode,
@@ -54,8 +54,7 @@ export function CanvasCursorOverlay({
       ? undefined
       : resolveStrokeDisplayColor(activeColor, theme);
 
-  const showBrushCursor =
-    cursor.visible &&
+  const allowCursorTool =
     !isSpacePressed &&
     !isPanning &&
     (isFocusMode || (activeTool !== 'select' && activeTool !== 'text'));
@@ -74,33 +73,42 @@ export function CanvasCursorOverlay({
         </div>
       )}
 
-      {showBrushCursor && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute top-0 left-0 rounded-full transition-[width,height] duration-75"
-          style={{
-            width: cursorDiameter,
-            height: cursorDiameter,
-            transform: `translate3d(${cursor.x - cursorDiameter / 2}px, ${cursor.y - cursorDiameter / 2}px, 0)`,
-            border: isFocusMode
-              ? '1.5px dashed #06b6d4'
-              : activeTool === 'eraser'
-                ? theme === 'dark'
-                  ? '1.5px solid rgba(244, 244, 245, 0.78)'
-                  : '1.5px solid rgba(24, 24, 27, 0.72)'
-                : `1.5px solid ${cursorColor ?? '#18181b'}`,
-            backgroundColor: isFocusMode
-              ? 'rgba(6, 182, 212, 0.10)'
-              : activeTool === 'eraser'
-                ? theme === 'dark'
-                  ? 'rgba(255, 255, 255, 0.08)'
-                  : 'rgba(24, 24, 27, 0.06)'
-                : activeTool === 'highlighter'
-                  ? `${cursorColor ?? '#fde047'}44`
-                  : 'transparent',
-          }}
-        />
-      )}
+      <div
+        ref={cursorElRef}
+        aria-hidden="true"
+        data-testid="canvas-brush-cursor"
+        className="pointer-events-none absolute top-0 left-0 will-change-transform"
+        style={{
+          transform: 'translate3d(-9999px, -9999px, 0)',
+          opacity: 0,
+        }}
+      >
+        {allowCursorTool && (
+          <div
+            className="-translate-x-1/2 -translate-y-1/2 rounded-full transition-[width,height] duration-75"
+            style={{
+              width: cursorDiameter,
+              height: cursorDiameter,
+              border: isFocusMode
+                ? '1.5px dashed #06b6d4'
+                : activeTool === 'eraser'
+                  ? theme === 'dark'
+                    ? '1.5px solid rgba(244, 244, 245, 0.78)'
+                    : '1.5px solid rgba(24, 24, 27, 0.72)'
+                  : `1.5px solid ${cursorColor ?? '#18181b'}`,
+              backgroundColor: isFocusMode
+                ? 'rgba(6, 182, 212, 0.10)'
+                : activeTool === 'eraser'
+                  ? theme === 'dark'
+                    ? 'rgba(255, 255, 255, 0.08)'
+                    : 'rgba(24, 24, 27, 0.06)'
+                  : activeTool === 'highlighter'
+                    ? `${cursorColor ?? '#fde047'}44`
+                    : 'transparent',
+            }}
+          />
+        )}
+      </div>
     </>
   );
 }

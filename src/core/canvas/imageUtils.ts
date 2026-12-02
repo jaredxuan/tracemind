@@ -212,6 +212,19 @@ export async function normalizeImportedImageFile(
   };
 }
 
+const decodedHtmlImageCache = new Map<string, HTMLImageElement>();
+
+/**
+ * Returns a synchronous already-decoded HTMLImageElement if available in cache.
+ */
+export function getCachedDecodedImage(dataUrl: string): HTMLImageElement | null {
+  const el = decodedHtmlImageCache.get(dataUrl);
+  if (el && el.complete && el.naturalWidth > 0) {
+    return el;
+  }
+  return null;
+}
+
 /** Decodes an array of PageReferenceImage objects into draw-ready HTMLImageElements. */
 export async function loadDecodedImagesForPage(
   images: readonly PageReferenceImage[] | undefined,
@@ -225,11 +238,12 @@ export async function loadDecodedImagesForPage(
   await Promise.all(
     images.map(async (item, index) => {
       try {
-        let el = cache?.get(item.dataUrl);
+        let el = cache?.get(item.dataUrl) ?? decodedHtmlImageCache.get(item.dataUrl);
         if (!el || !el.complete || el.naturalWidth === 0) {
           el = await loadHtmlImage(item.dataUrl);
-          cache?.set(item.dataUrl, el);
         }
+        cache?.set(item.dataUrl, el);
+        decodedHtmlImageCache.set(item.dataUrl, el);
         ordered[index] = {
           image: el,
           x: item.x,

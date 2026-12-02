@@ -333,6 +333,36 @@ export function resolveStrokeDisplayColor(color: string, theme: ThemeMode): stri
   return color;
 }
 
+/**
+ * Picks high-contrast foreground numeral/label ink (`#18181b` or `#ffffff`) for a hex badge background.
+ */
+export function pickContrastingInkColor(hexColor: string): '#18181b' | '#ffffff' {
+  const clean = hexColor.trim().replace(/^#/, '');
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (clean.length === 3 || clean.length === 4) {
+    r = parseInt(clean[0]! + clean[0]!, 16);
+    g = parseInt(clean[1]! + clean[1]!, 16);
+    b = parseInt(clean[2]! + clean[2]!, 16);
+  } else if (clean.length === 6 || clean.length === 8) {
+    r = parseInt(clean.slice(0, 2), 16);
+    g = parseInt(clean.slice(2, 4), 16);
+    b = parseInt(clean.slice(4, 6), 16);
+  } else {
+    return '#ffffff';
+  }
+  if (![r, g, b].every(Number.isFinite)) {
+    return '#ffffff';
+  }
+  const linearize = (ch: number): number => {
+    const s = ch / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const lum = 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+  return lum > 0.34 ? '#18181b' : '#ffffff';
+}
+
 function drawStyledPath(
   ctx: CanvasRenderingContext2D,
   path: Path2D,
@@ -395,6 +425,63 @@ export const PAPER_THEMES: Record<ThemeMode, PaperThemeColors> = {
   },
 };
 
+const DOT_PAPER_SPACING = 24;
+const DOT_PAPER_RADIUS = 1.15;
+const dotTileCache: Partial<Record<ThemeMode, HTMLCanvasElement>> = {};
+const dotPatternByContext = new WeakMap<
+  CanvasRenderingContext2D,
+  Partial<Record<ThemeMode, CanvasPattern | null>>
+>();
+
+function getOrCreateDotPaperPattern(
+  ctx: CanvasRenderingContext2D,
+  theme: ThemeMode,
+): CanvasPattern | null {
+  if (typeof document === 'undefined' || typeof ctx.createPattern !== 'function') {
+    return null;
+  }
+  let themePatterns = dotPatternByContext.get(ctx);
+  const existing = themePatterns?.[theme];
+  if (existing !== undefined) {
+    return existing;
+  }
+
+  let tile = dotTileCache[theme];
+  if (!tile) {
+    tile = document.createElement('canvas');
+    tile.width = DOT_PAPER_SPACING;
+    tile.height = DOT_PAPER_SPACING;
+    const tileCtx = tile.getContext('2d');
+    if (tileCtx) {
+      tileCtx.fillStyle = PAPER_THEMES[theme].dot;
+      tileCtx.beginPath();
+      tileCtx.arc(
+        DOT_PAPER_SPACING / 2,
+        DOT_PAPER_SPACING / 2,
+        DOT_PAPER_RADIUS,
+        0,
+        Math.PI * 2,
+      );
+      tileCtx.fill();
+      dotTileCache[theme] = tile;
+    }
+  }
+
+  let pattern: CanvasPattern | null = null;
+  try {
+    pattern = ctx.createPattern(tile, 'repeat');
+  } catch {
+    pattern = null;
+  }
+
+  if (!themePatterns) {
+    themePatterns = {};
+    dotPatternByContext.set(ctx, themePatterns);
+  }
+  themePatterns[theme] = pattern;
+  return pattern;
+}
+
 export function drawPaperBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -413,13 +500,26 @@ export function drawPaperBackground(
   }
 
   if (background === 'dots') {
-    const spacing = 24;
-    const radius = 1.15;
+    const pattern = getOrCreateDotPaperPattern(ctx, theme);
+    if (pattern) {
+      const half = DOT_PAPER_SPACING / 2;
+      const fillW = Math.max(0, width - half - DOT_PAPER_RADIUS - 0.5);
+      const fillH = Math.max(0, height - half - DOT_PAPER_RADIUS - 0.5);
+      if (fillW > 0 && fillH > 0) {
+        ctx.translate(half, half);
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, fillW, fillH);
+      }
+      ctx.restore();
+      return;
+    }
+
+    // Fallback for headless canvas mocks lacking createPattern
     ctx.fillStyle = palette.dot;
-    for (let y = spacing; y < height; y += spacing) {
-      for (let x = spacing; x < width; x += spacing) {
+    for (let y = DOT_PAPER_SPACING; y < height; y += DOT_PAPER_SPACING) {
+      for (let x = DOT_PAPER_SPACING; x < width; x += DOT_PAPER_SPACING) {
         ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.arc(x, y, DOT_PAPER_RADIUS, 0, Math.PI * 2);
         ctx.fill();
       }
     }

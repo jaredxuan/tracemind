@@ -26,58 +26,25 @@ import {
   DARK_INK_PALETTE,
   HIGHLIGHTER_PALETTE,
   LIGHT_INK_PALETTE,
+  TOOL_SIZE_LIMITS,
   isShapeTool,
   isSupportedImageFile,
   normalizeImportedImageFile,
   type DrawTool,
   type PaperBackground,
   type ShapeKind,
+  type ToolSizeRangeSpec,
 } from '../core/canvas/index.ts';
 import { useCanvasStore } from '../store/useCanvasStore.ts';
 import { useAiTraceStore } from '../store/useAiTraceStore.ts';
 
 type ActivePopover = 'size' | 'paper' | 'shape' | null;
 
-interface SizeSpec {
-  readonly min: number;
-  readonly max: number;
-  readonly presets: readonly number[];
-  readonly label: string;
-}
-
-const PEN_SIZE_SPEC: SizeSpec = {
-  min: 1.5,
-  max: 20,
-  presets: [2, 4, 8, 14],
-  label: '钢笔粗细',
-};
-
-const HIGHLIGHTER_SIZE_SPEC: SizeSpec = {
-  min: 10,
-  max: 48,
-  presets: [14, 22, 32, 42],
-  label: '荧光笔宽度',
-};
-
-const ERASER_SIZE_SPEC: SizeSpec = {
-  min: 8,
-  max: 56,
-  presets: [12, 20, 32, 46],
-  label: '橡皮擦直径',
-};
-
-const SHAPE_SIZE_SPEC: SizeSpec = {
-  min: 1.5,
-  max: 16,
-  presets: [2, 3, 5, 8],
-  label: '图形线宽',
-};
-
-function resolveSizeSpec(tool: DrawTool): SizeSpec {
-  if (tool === 'highlighter') return HIGHLIGHTER_SIZE_SPEC;
-  if (tool === 'eraser') return ERASER_SIZE_SPEC;
-  if (isShapeTool(tool)) return SHAPE_SIZE_SPEC;
-  return PEN_SIZE_SPEC;
+function resolveSizeSpec(tool: DrawTool): ToolSizeRangeSpec {
+  if (tool === 'highlighter') return TOOL_SIZE_LIMITS.highlighter;
+  if (tool === 'eraser') return TOOL_SIZE_LIMITS.eraser;
+  if (isShapeTool(tool)) return TOOL_SIZE_LIMITS.shape;
+  return TOOL_SIZE_LIMITS.pen;
 }
 
 const SHAPE_OPTIONS: readonly {
@@ -260,7 +227,7 @@ export function FloatingToolbar() {
             aria-label={sizeSpec.label}
             min={sizeSpec.min}
             max={sizeSpec.max}
-            step={0.5}
+            step={sizeSpec.step}
             value={activeSize}
             onChange={(e) => setToolSize(activeTool, Number(e.target.value))}
             className="tracemind-slider w-full bg-[var(--tm-border-strong)] text-[var(--tm-ink)]"

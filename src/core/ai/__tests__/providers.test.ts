@@ -1,14 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  AI_PROVIDER_PROFILES_STORAGE_KEY,
   BUILTIN_PROVIDERS,
+  DEEPSEEK_API_KEY_STORAGE_KEY,
+  GEMINI_API_KEY_STORAGE_KEY,
+  analyzeCanvasWithGemini,
   analyzeCanvasWithOpenAiCompatible,
   clearAllStoredCredentials,
   createCustomProviderDescriptor,
   inferModelSupportsVision,
+  isLocalhostUrl,
   loadProviderConfig,
   loadRememberApiKeysPref,
   saveProviderFullConfig,
   saveRememberApiKeysPref,
+  saveStoredModel,
   validateApiKeyForProvider,
   validateEndpointUrl,
 } from '../index.ts';
@@ -252,5 +258,89 @@ describe('API Credential Privacy & Endpoint Security Hardening', () => {
     expect(globalThis.sessionStorage.getItem('tracemind.ai.sessionKey.gemini')).toBeNull();
     expect(globalThis.localStorage.getItem('tracemind.ai.sessionKey.gemini')).toBeNull();
     expect(globalThis.localStorage.getItem('tracemind.gemini.apiKey')).toBeNull();
+  });
+
+  it('prevents saveStoredModel from leaking sessionStorage API keys into localStorage', () => {
+    saveRememberApiKeysPref(false);
+    saveProviderFullConfig({
+      provider: 'gemini',
+      rawKey: 'AIzaSyTestSessionSecretModelLeakGuard01',
+      rawModel: 'gemini-2.5-flash',
+    });
+    saveProviderFullConfig({
+      provider: 'deepseek',
+      rawKey: 'sk-session-deepseek-secret-0000000000',
+      rawModel: 'deepseek-chat',
+    });
+
+    // Mutating model preferences must NEVER promote session-only API keys to localStorage
+    saveStoredModel('gemini-2.5-pro', 'gemini');
+    saveStoredModel('deepseek-reasoner', 'deepseek');
+
+    const storedProfiles = JSON.parse(
+      globalThis.localStorage.getItem(AI_PROVIDER_PROFILES_STORAGE_KEY) ?? '{}',
+    ) as Record<string, { apiKey?: string; model?: string }>;
+    expect(storedProfiles.gemini?.model).toBe('gemini-2.5-pro');
+    expect(storedProfiles.gemini?.apiKey).toBe('');
+    expect(storedProfiles.deepseek?.model).toBe('deepseek-reasoner');
+    expect(storedProfiles.deepseek?.apiKey).toBe('');
+    expect(globalThis.localStorage.getItem(GEMINI_API_KEY_STORAGE_KEY)).toBeNull();
+    expect(globalThis.localStorage.getItem(DEEPSEEK_API_KEY_STORAGE_KEY)).toBeNull();
+
+    // Runtime session still retains active keys properly
+    expect(loadProviderConfig('gemini').apiKey).toBe('AIzaSyTestSessionSecretModelLeakGuard01');
+    expect(loadProviderConfig('deepseek').apiKey).toBe('sk-session-deepseek-secret-0000000000');
+  });
+
+  it('strips IPv6 brackets for [::1], treats private LAN hosts as local/key-optional, and guards Gemini URLs', async () => {
+    expect(isLocalhostUrl('http://[::1]:11434/v1/chat/completions')).toBe(true);
+    expect(isLocalhostUrl('http://192.168.1.42:8000/v1/chat/completions')).toBe(true);
+    expect(isLocalhostUrl('http://10.0.5.12:11434/v1/chat/completions')).toBe(true);
+    expect(isLocalhostUrl('http://172.16.0.10:8000/v1/chat/completions')).toBe(true);
+    expect(isLocalhostUrl('http://172.31.255.10:8000/v1/chat/completions')).toBe(true);
+    expect(isLocalhostUrl('http://172.15.0.10:8000/v1/chat/completions')).toBe(false);
+    expect(isLocalhostUrl('http://172.32.0.10:8000/v1/chat/completions')).toBe(false);
+    expect(isLocalhostUrl('https://8.8.8.8/v1/chat/completions')).toBe(false);
+
+    expect(
+      validateApiKeyForProvider('openai', '', 'http://[::1]:11434/v1/chat/completions').valid,
+    ).toBe(true);
+    expect(
+      validateApiKeyForProvider('openai', '', 'http://192.168.31.8:8000/v1/chat/completions').valid,
+    ).toBe(true);
+    expect(
+      validateApiKeyForProvider('gemini', '', 'http://[::1]:8080/v1beta/models', 'gemini-native')
+        .valid,
+    ).toBe(true);
+
+    expect(
+      validateEndpointUrl(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=AIzaLeak',
+        'gemini-native',
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateEndpointUrl(
+        'https://user:pass@generativelanguage.googleapis.com/v1beta/models',
+        'gemini-native',
+      ).valid,
+    ).toBe(false);
+
+    await expect(
+      analyzeCanvasWithGemini({
+        endpointBase: 'http://public-gemini-relay.example.com/v1beta/models',
+        snapshot: {
+          base64Data: 'AQID',
+          mimeType: 'image/png',
+          dataUrl: 'data:image/png;base64,AQID',
+          width: 800,
+          height: 600,
+          cols: 10,
+          rows: 10,
+        },
+        mode: 'stem-solver',
+        apiKey: 'proxy-token-1234',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_ENDPOINT' });
   });
 });

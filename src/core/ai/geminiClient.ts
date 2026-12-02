@@ -11,6 +11,7 @@ import {
   type ContentBounds,
 } from './responseParser.ts';
 import {
+  loadProviderConfig,
   loadStoredApiKey,
   loadStoredModel,
   validateApiKeyForProvider,
@@ -346,7 +347,11 @@ export async function analyzeCanvasWithGemini(
   options: AnalyzeCanvasOptions,
 ): Promise<GeminiScanResult> {
   const providerId = options.providerId ?? 'gemini';
-  const rawBaseUrl = (options.endpointBase ?? GEMINI_API_BASE_URL).replace(/\/+$/, '');
+  const cfg = loadProviderConfig(providerId);
+  const rawBaseUrl = (options.endpointBase ?? cfg.endpoint ?? GEMINI_API_BASE_URL).replace(
+    /\/+$/,
+    '',
+  );
   const endpointCheck = validateEndpointUrl(rawBaseUrl, 'gemini-native');
   if (!endpointCheck.valid) {
     throw new GeminiApiError(

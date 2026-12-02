@@ -297,4 +297,80 @@ describe('analyzeCanvasWithOpenAiCompatible', () => {
     const lastVisionParts = visionMsgs[visionMsgs.length - 1]?.content as Array<{ text?: string }>;
     expect(lastVisionParts[0]?.text).toContain('换一种辅助线怎么作？');
   });
+
+  it('sends json_object response_format for compatible vision endpoints and retries losslessly when HTTP 400 rejects it', async () => {
+    const okVisionBody = buildOpenAiCompatibleRequestBody({
+      snapshot: {
+        base64Data: 'AQID',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,AQID',
+        width: 1000,
+        height: 800,
+        cols: 10,
+        rows: 10,
+      },
+      supportsVision: true,
+      mode: 'qa-annotate',
+      model: 'gpt-4o',
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+    });
+    expect(okVisionBody.response_format).toEqual({ type: 'json_object' });
+
+    const fallbackFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { message: 'Unsupported parameter: response_format json_object is not supported on this relay' },
+          }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    '好的，分析如下：\n{"diagnosis":"视觉中转回退解析成功","traceAnchors":[{"number":1,"x":400,"y":300,"title":"焦点","detail":"回退重试成功","stepIndex":0}],"tracePaths":[],"traceLabels":[]}\n请继续作答。',
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const res = await analyzeCanvasWithOpenAiCompatible({
+      providerId: 'openai',
+      snapshot: {
+        base64Data: 'AQID',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,AQID',
+        width: 1000,
+        height: 800,
+        cols: 10,
+        rows: 10,
+      },
+      supportsVision: true,
+      mode: 'qa-annotate',
+      apiKey: 'sk-test-placeholder-0000000000000000',
+      fetchFn: fallbackFetch,
+    });
+
+    expect(fallbackFetch).toHaveBeenCalledTimes(2);
+    const firstPayload = JSON.parse(String(fallbackFetch.mock.calls[0]?.[1]?.body)) as Record<
+      string,
+      unknown
+    >;
+    const retryPayload = JSON.parse(String(fallbackFetch.mock.calls[1]?.[1]?.body)) as Record<
+      string,
+      unknown
+    >;
+    expect(firstPayload.response_format).toEqual({ type: 'json_object' });
+    expect(retryPayload.response_format).toBeUndefined();
+    expect(res.diagnosis).toBe('视觉中转回退解析成功');
+    expect(res.traceAnchors?.[0]?.title).toBe('焦点');
+  });
 });

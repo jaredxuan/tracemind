@@ -190,10 +190,52 @@ export function createCustomProviderDescriptor(params: {
   };
 }
 
+function isValidIpv4Octets(address: string): boolean {
+  const parts = address.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    const n = Number(part);
+    return Number.isInteger(n) && n >= 0 && n <= 255;
+  });
+}
+
+export function isPrivateOrLocalHost(hostname: string): boolean {
+  const bare = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!bare) return false;
+  if (
+    bare === 'localhost' ||
+    bare === '127.0.0.1' ||
+    bare === '::1' ||
+    bare === '0.0.0.0' ||
+    bare.endsWith('.local')
+  ) {
+    return true;
+  }
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) && isValidIpv4Octets(bare)) {
+    return true;
+  }
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) && isValidIpv4Octets(bare)) {
+    return true;
+  }
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(bare) && isValidIpv4Octets(bare)) {
+    return true;
+  }
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(bare);
+  if (
+    m172 &&
+    Number(m172[1]) >= 16 &&
+    Number(m172[1]) <= 31 &&
+    isValidIpv4Octets(bare)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function isLocalhostUrl(rawUrl: string): boolean {
   try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    const host = new URL(rawUrl).hostname;
+    return isPrivateOrLocalHost(host);
   } catch {
     return false;
   }

@@ -1,7 +1,8 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Check, Maximize2, Move, Trash2 } from 'lucide-react';
 import {
   pageToScreen,
+  type FittedImageRect,
   type PageReferenceImage,
   type ViewportState,
 } from '../core/canvas/index.ts';
@@ -20,7 +21,7 @@ export interface PageImageOverlayProps {
 
 /**
  * Interactive reposition and corner-resize frame shown over a selected screenshot
- * when the user activates "调位置" mode in PageImagePill.
+ * using local drag state during pointermove and committing once to the store on pointerup.
  */
 export function PageImageOverlay({
   image,
@@ -30,6 +31,8 @@ export function PageImageOverlay({
   onRemove,
   onDone,
 }: PageImageOverlayProps) {
+  const [draftRect, setDraftRect] = useState<FittedImageRect | null>(null);
+
   const dragSessionRef = useRef<{
     readonly kind: 'move' | 'resize';
     readonly pointerId: number;
@@ -39,12 +42,23 @@ export function PageImageOverlay({
     readonly startY: number;
     readonly startWidth: number;
     readonly startHeight: number;
+    latestRect: FittedImageRect;
+    moved: boolean;
   } | null>(null);
 
-  const topLeft = pageToScreen(image.x, image.y, viewport);
-  const screenWidth = Math.max(24, image.width * viewport.scale);
-  const screenHeight = Math.max(24, image.height * viewport.scale);
-  const aspectRatio = image.naturalHeight > 0 ? image.naturalWidth / image.naturalHeight : image.width / Math.max(1, image.height);
+  const activeRect = draftRect ?? {
+    x: image.x,
+    y: image.y,
+    width: image.width,
+    height: image.height,
+  };
+  const topLeft = pageToScreen(activeRect.x, activeRect.y, viewport);
+  const screenWidth = Math.max(24, activeRect.width * viewport.scale);
+  const screenHeight = Math.max(24, activeRect.height * viewport.scale);
+  const aspectRatio =
+    image.naturalHeight > 0
+      ? image.naturalWidth / image.naturalHeight
+      : image.width / Math.max(1, image.height);
 
   const startGesture = (
     kind: 'move' | 'resize',
@@ -52,6 +66,12 @@ export function PageImageOverlay({
   ) => {
     event.stopPropagation();
     event.preventDefault();
+    const initialRect: FittedImageRect = {
+      x: image.x,
+      y: image.y,
+      width: image.width,
+      height: image.height,
+    };
     dragSessionRef.current = {
       kind,
       pointerId: event.pointerId,
@@ -61,6 +81,8 @@ export function PageImageOverlay({
       startY: image.y,
       startWidth: image.width,
       startHeight: image.height,
+      latestRect: initialRect,
+      moved: false,
     };
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -74,40 +96,51 @@ export function PageImageOverlay({
     if (!session || session.pointerId !== event.pointerId) return;
     event.stopPropagation();
 
+    const dist = Math.hypot(
+      event.clientX - session.startClientX,
+      event.clientY - session.startClientY,
+    );
+    if (!session.moved && dist < 2) {
+      return;
+    }
+    session.moved = true;
+
     const dxPage = (event.clientX - session.startClientX) / Math.max(0.1, viewport.scale);
     const dyPage = (event.clientY - session.startClientY) / Math.max(0.1, viewport.scale);
 
-    if (session.kind === 'move') {
-      onUpdateTransform(
-        {
-          x: Math.round(session.startX + dxPage),
-          y: Math.round(session.startY + dyPage),
-          width: session.startWidth,
-          height: session.startHeight,
-        },
-        false,
-      );
-      return;
-    }
+    const nextRect: FittedImageRect =
+      session.kind === 'move'
+        ? {
+            x: Math.round(session.startX + dxPage),
+            y: Math.round(session.startY + dyPage),
+            width: session.startWidth,
+            height: session.startHeight,
+          }
+        : (() => {
+            const delta =
+              Math.abs(dxPage) >= Math.abs(dyPage * aspectRatio) ? dxPage : dyPage * aspectRatio;
+            const nextW = Math.max(64, Math.round(session.startWidth + delta));
+            const nextH = Math.max(48, Math.round(nextW / Math.max(0.05, aspectRatio)));
+            return {
+              x: session.startX,
+              y: session.startY,
+              width: nextW,
+              height: nextH,
+            };
+          })();
 
-    const delta = Math.abs(dxPage) >= Math.abs(dyPage * aspectRatio) ? dxPage : dyPage * aspectRatio;
-    const nextW = Math.max(64, Math.round(session.startWidth + delta));
-    const nextH = Math.max(48, Math.round(nextW / Math.max(0.05, aspectRatio)));
-    onUpdateTransform(
-      {
-        x: session.startX,
-        y: session.startY,
-        width: nextW,
-        height: nextH,
-      },
-      false,
-    );
+    session.latestRect = nextRect;
+    setDraftRect(nextRect);
   };
 
-  const endGesture = (event: React.PointerEvent<HTMLDivElement>) => {
+  const endGesture = (
+    event: React.PointerEvent<HTMLDivElement>,
+    cancelled: boolean,
+  ) => {
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== event.pointerId) return;
     dragSessionRef.current = null;
+    setDraftRect(null);
     event.stopPropagation();
 
     try {
@@ -118,15 +151,9 @@ export function PageImageOverlay({
       // Ignore
     }
 
-    onUpdateTransform(
-      {
-        x: image.x,
-        y: image.y,
-        width: image.width,
-        height: image.height,
-      },
-      true,
-    );
+    if (!cancelled && session.moved) {
+      onUpdateTransform(session.latestRect, true);
+    }
   };
 
   return (
@@ -134,8 +161,8 @@ export function PageImageOverlay({
       data-testid="page-image-edit-frame"
       onPointerDown={(e) => startGesture('move', e)}
       onPointerMove={handlePointerMove}
-      onPointerUp={endGesture}
-      onPointerCancel={endGesture}
+      onPointerUp={(e) => endGesture(e, false)}
+      onPointerCancel={(e) => endGesture(e, true)}
       style={{
         left: topLeft.x,
         top: topLeft.y,
@@ -144,6 +171,15 @@ export function PageImageOverlay({
       }}
       className="absolute z-30 cursor-move border-2 border-dashed border-zinc-900/70 bg-zinc-900/[0.04] dark:border-zinc-100/70 dark:bg-white/[0.04] shadow-xs"
     >
+      {draftRect && (
+        <img
+          src={image.dataUrl}
+          alt=""
+          aria-hidden="true"
+          style={{ opacity: Math.max(0.2, Math.min(0.85, image.opacity * 0.72)) }}
+          className="pointer-events-none w-full h-full object-fill select-none"
+        />
+      )}
       {/* Top Action Strip */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
@@ -185,8 +221,8 @@ export function PageImageOverlay({
         data-testid="image-resize-handle"
         onPointerDown={(e) => startGesture('resize', e)}
         onPointerMove={handlePointerMove}
-        onPointerUp={endGesture}
-        onPointerCancel={endGesture}
+        onPointerUp={(e) => endGesture(e, false)}
+        onPointerCancel={(e) => endGesture(e, true)}
         className="absolute -right-2 -bottom-2 w-4 h-4 rounded-full border-2 border-[var(--tm-paper)] bg-[var(--tm-accent)] shadow-md cursor-nwse-resize"
       />
     </div>

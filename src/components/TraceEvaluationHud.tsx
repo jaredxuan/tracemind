@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  evaluateAnchorZonePractice,
   evaluateSampledPointSets,
   resampleUserStrokes,
   sampleSvgReferencePaths,
@@ -77,11 +78,17 @@ export function TraceEvaluationHud() {
   const prevPracticeIdsRef = useRef<Set<string>>(new Set());
   const sessionKeyRef = useRef<string>('');
 
-  // Target reference paths: full set in Standard mode; strictly currently unlocked tiers in Socratic mode
-  const targetReferencePaths = useMemo(() => {
-    if (!session) return [];
+  // Target display slice: full set in Standard mode; strictly unlocked tiers in Socratic mode
+  const targetDisplaySlice = useMemo(() => {
+    if (!session) return null;
     if (adaptiveState.guidanceMode !== 'socratic') {
-      return session.result.tracePaths;
+      return selectTraceForTier(
+        session.result.tracePaths,
+        session.result.traceLabels,
+        3,
+        'standard',
+        session.result.traceAnchors ?? [],
+      );
     }
     return selectTraceForTier(
       session.result.tracePaths,
@@ -89,8 +96,17 @@ export function TraceEvaluationHud() {
       adaptiveState.unlockedTier,
       'socratic',
       session.result.traceAnchors ?? [],
-    ).visiblePaths;
+    );
   }, [session, adaptiveState.guidanceMode, adaptiveState.unlockedTier]);
+
+  const targetReferencePaths = useMemo(
+    () => targetDisplaySlice?.visiblePaths ?? [],
+    [targetDisplaySlice],
+  );
+  const visibleAnchors = useMemo(
+    () => targetDisplaySlice?.visibleAnchors ?? [],
+    [targetDisplaySlice],
+  );
 
   // Discretize reference SVG geometry once per active tier slice
   const referencePoints = useMemo(() => {
@@ -103,6 +119,33 @@ export function TraceEvaluationHud() {
     const baselineSet = new Set(session.baselineStrokeIds);
     return strokes.filter((stroke) => !baselineSet.has(stroke.id));
   }, [session, strokes]);
+
+  // Anchor-zone fit & progress evaluation when guidance has no SVG vectors (pure-anchor mode)
+  const anchorZoneEval = useMemo(() => {
+    if (!session || !practiceModeEnabled || referencePoints.length > 0 || visibleAnchors.length === 0) {
+      return null;
+    }
+    const scaleX = pageWidth > 0 ? session.snapshotWidth / pageWidth : 1;
+    const scaleY = pageHeight > 0 ? session.snapshotHeight / pageHeight : 1;
+    const adjustedAnchors = visibleAnchors.map((anc) => {
+      const off = session.anchorOffsets?.[anc.id];
+      return off ? { ...anc, x: anc.x + off.dx, y: anc.y + off.dy } : anc;
+    });
+    return evaluateAnchorZonePractice(practiceStrokes, adjustedAnchors, {
+      deviationThresholdPx,
+      scaleX,
+      scaleY,
+    });
+  }, [
+    deviationThresholdPx,
+    pageHeight,
+    pageWidth,
+    practiceModeEnabled,
+    practiceStrokes,
+    referencePoints.length,
+    session,
+    visibleAnchors,
+  ]);
 
   // Trigger real-time closed-loop adaptive controller on each new stroke completed (onStrokeEnd)
   useEffect(() => {
@@ -198,7 +241,7 @@ export function TraceEvaluationHud() {
       <div
         data-testid="trace-evaluation-hud"
         aria-label="临摹契合度评估"
-        className="fixed top-14 left-3.5 z-30"
+        className="fixed bottom-[172px] left-3 sm:bottom-auto sm:top-14 sm:left-3.5 z-30"
       >
         <button
           type="button"
@@ -219,7 +262,7 @@ export function TraceEvaluationHud() {
     <aside
       data-testid="trace-evaluation-hud"
       aria-label="临摹契合度评估"
-      className="fixed top-14 left-3.5 z-30 w-60 max-w-[calc(100vw-2rem)] rounded-2xl tm-glass p-3 transition-colors duration-200"
+      className="fixed bottom-[172px] left-3 sm:bottom-auto sm:top-14 sm:left-3.5 z-30 w-56 sm:w-60 max-w-[calc(100vw-2rem)] max-h-[30vh] sm:max-h-none overflow-y-auto rounded-2xl tm-glass p-3 transition-colors duration-200"
     >
       {/* Header Row */}
       <div className="flex items-center justify-between gap-2">
@@ -276,14 +319,85 @@ export function TraceEvaluationHud() {
       {!practiceModeEnabled ? (
         <p className="mt-2 text-[11px] tm-muted">评分已暂停</p>
       ) : referencePoints.length === 0 ? (
-        <div
-          data-testid="practice-no-paths-state"
-          className="mt-2.5 text-[11px] tm-muted"
-        >
-          {adaptiveState.guidanceMode === 'socratic' && (session.result.traceAnchors?.length ?? 0) > 0
-            ? '纯锚点引导中，落笔偏离锚区将自动提示下一层'
-            : '仅文本/锚点步骤，无几何轨迹评分'}
-        </div>
+        anchorZoneEval && anchorZoneEval.totalAnchors > 0 ? (
+          anchorZoneEval.hasUserStrokes ? (
+            <div data-testid="anchor-zone-hud-metrics" className="mt-2.5 space-y-2.5">
+              {(() => {
+                const anchorBadge = resolveScoreBadge(anchorZoneEval.score);
+                return (
+                  <>
+                    <div className="flex items-baseline justify-between">
+                      <div className="flex items-baseline gap-1">
+                        <span
+                          data-testid="trace-fit-score"
+                          className={`text-2xl font-semibold tabular-nums leading-none ${anchorBadge.textClass}`}
+                        >
+                          {anchorZoneEval.score}
+                        </span>
+                        <span className="text-[11px] tm-subtle">/ 100</span>
+                      </div>
+                      <span className={`text-[11px] font-medium ${anchorBadge.textClass}`}>
+                        {anchorBadge.label}
+                      </span>
+                    </div>
+
+                    <div className="w-full h-1 rounded-full bg-[var(--tm-surface-subtle)] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-200 ${anchorBadge.barClass}`}
+                        style={{ width: `${anchorZoneEval.score}%` }}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t tm-divider text-center">
+                      <div>
+                        <div className="text-[10px] tm-subtle">偏距</div>
+                        <div className="text-[11px] font-medium tabular-nums">
+                          {Math.round(anchorZoneEval.meanDistancePx)}px
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] tm-subtle">锚点</div>
+                        <div
+                          data-testid="anchor-zone-coverage-count"
+                          className="text-[11px] font-medium tabular-nums"
+                        >
+                          {anchorZoneEval.coveredAnchors}/{anchorZoneEval.totalAnchors}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] tm-subtle">覆盖</div>
+                        <div className="text-[11px] font-medium tabular-nums">
+                          {Math.round(anchorZoneEval.coverageRatio * 100)}%
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          ) : (
+            <div
+              data-testid="practice-no-paths-state"
+              className="mt-2.5 space-y-1 text-[11px] tm-muted"
+            >
+              <div>
+                围绕当前 {anchorZoneEval.totalAnchors} 个①②③锚区落笔即可实时计分
+              </div>
+              {adaptiveState.guidanceMode === 'socratic' && (
+                <div className="text-[10px] tm-subtle">
+                  连续偏离锚区将自动解锁下一阶提示
+                </div>
+              )}
+            </div>
+          )
+        ) : (
+          <div
+            data-testid="practice-no-paths-state"
+            className="mt-2.5 text-[11px] tm-muted"
+          >
+            仅文本步骤，暂无锚区/矢量参考
+          </div>
+        )
       ) : !hasUserStrokes ? (
         <div
           data-testid="practice-waiting-state"

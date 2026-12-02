@@ -26,9 +26,14 @@ import { WorkspaceFilesTab } from '../workspace/WorkspaceFilesTab.tsx';
 import { WorkspacePageCard } from '../workspace/WorkspacePageCard.tsx';
 import {
   PAPER_THEMES,
+  STROKE_SMOOTHING_LIMITS,
+  TOOL_SIZE_LIMITS,
   createShapeStroke,
   createTextStroke,
+  pickContrastingInkColor,
 } from '../../core/canvas/index.ts';
+import { SettingsModal } from '../SettingsModal.tsx';
+import { useAiTraceStore } from '../../store/useAiTraceStore.ts';
 import { buildSocraticDemoPreset } from '../../core/demo/index.ts';
 
 describe('UI Component DOM Structure & Modular Rendering Tests', () => {
@@ -433,5 +438,48 @@ describe('UI Component DOM Structure & Modular Rendering Tests', () => {
     expect(followUpHtml).toContain('data-testid="followup-turn-assistant"');
     expect(followUpHtml).toContain('①');
     expect(followUpHtml).toContain('class="katex"');
+
+    // Verify high-contrast anchor numeral polarity & unified slider ranges
+    expect(pickContrastingInkColor('#f4f4f5')).toBe('#18181b');
+    expect(pickContrastingInkColor('#fde047')).toBe('#18181b');
+    expect(pickContrastingInkColor('#0284c7')).toBe('#ffffff');
+
+    const darkHighlightAnchorsHtml = renderToStaticMarkup(
+      createElement(TraceAnchorPinsOverlay, {
+        anchors: [
+          {
+            ...anchors[0]!,
+            color: '#18181b',
+          },
+        ],
+        activeStepHighlight: 0,
+        pinnedStepIndex: 0,
+        viewport: { scale: 1, offsetX: 0, offsetY: 0 },
+        theme: 'dark',
+        defaultStrokeColor: '#f4f4f5',
+        onHoverStep: () => undefined,
+        onTogglePinStep: () => undefined,
+        onAnchorOffsetChange: () => undefined,
+      }),
+    );
+    expect(darkHighlightAnchorsHtml).toContain('color:#18181b');
+
+    expect(loupeHtml).toContain('z-[35]');
+
+    const canvasPrefsHtml = renderToStaticMarkup(
+      createElement(CanvasPreferencesTab, {
+        pageWidth: 1280,
+        pageHeight: 720,
+        currentBg: 'dots',
+        onClose: () => undefined,
+      }),
+    );
+    expect(canvasPrefsHtml).toContain(`min="${STROKE_SMOOTHING_LIMITS.min}"`);
+    expect(canvasPrefsHtml).toContain(`max="${STROKE_SMOOTHING_LIMITS.max}"`);
+    expect(canvasPrefsHtml).toContain(`min="${TOOL_SIZE_LIMITS.pen.min}"`);
+    expect(canvasPrefsHtml).toContain(`max="${TOOL_SIZE_LIMITS.highlighter.max}"`);
+    expect(canvasPrefsHtml).toContain(`max="${TOOL_SIZE_LIMITS.eraser.max}"`);
+    expect(typeof SettingsModal).toBe('function');
+    expect(useAiTraceStore.getState().isSettingsOpen).toBe(false);
   });
 });

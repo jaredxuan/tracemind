@@ -1,6 +1,6 @@
 import { clampTraceLabelCoordinates } from '../ai/commitToCanvas.ts';
 import type { TraceAnchorItem, TraceLabelItem, TracePathStep } from '../ai/types.ts';
-import { resolveStrokeDisplayColor } from '../canvas/strokeRenderer.ts';
+import { pickContrastingInkColor, resolveStrokeDisplayColor } from '../canvas/strokeRenderer.ts';
 import type { ThemeMode } from '../canvas/types.ts';
 
 export interface AiOverlayExportData {
@@ -18,6 +18,7 @@ interface AnchorExportLayout {
   readonly ringRadius: number;
   readonly badgeRadius: number;
   readonly color: string;
+  readonly numberTextColor: '#18181b' | '#ffffff';
   readonly numberText: string;
   readonly titleText: string;
   readonly pillX: number;
@@ -81,6 +82,7 @@ function computeAnchorExportLayout(
     ringRadius,
     badgeRadius,
     color,
+    numberTextColor: pickContrastingInkColor(color),
     numberText: String(anchor.number),
     titleText,
     pillX,
@@ -170,7 +172,7 @@ export function drawAiOverlayToContext(
     ctx.strokeStyle = haloColor;
     ctx.stroke();
     ctx.font = '700 12px "Inter", "PingFang SC", system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = layout.numberTextColor;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(layout.numberText, layout.ax, layout.ay + 0.5);
@@ -243,7 +245,7 @@ export function buildAiOverlaySvgFragment(
         `<g data-anchor-number="${anchor.number}">`,
         `<circle cx="${layout.ax.toFixed(1)}" cy="${layout.ay.toFixed(1)}" r="${layout.ringRadius.toFixed(1)}" fill="${escapeXml(layout.color)}" fill-opacity="0.08" stroke="${escapeXml(layout.color)}" stroke-opacity="0.72" stroke-width="1.5" stroke-dasharray="4 4" />`,
         `<circle cx="${layout.ax.toFixed(1)}" cy="${layout.ay.toFixed(1)}" r="${layout.badgeRadius}" fill="${escapeXml(layout.color)}" stroke="${haloColor}" stroke-width="2.25" />`,
-        `<text x="${layout.ax.toFixed(1)}" y="${layout.ay.toFixed(1)}" fill="#ffffff" font-size="12" font-weight="700" text-anchor="middle" dominant-baseline="central" style="font-family:'Inter','PingFang SC',sans-serif">${escapeXml(layout.numberText)}</text>`,
+        `<text x="${layout.ax.toFixed(1)}" y="${layout.ay.toFixed(1)}" fill="${layout.numberTextColor}" font-size="12" font-weight="700" text-anchor="middle" dominant-baseline="central" style="font-family:'Inter','PingFang SC',sans-serif">${escapeXml(layout.numberText)}</text>`,
         layout.titleText
           ? `<rect x="${layout.pillX.toFixed(1)}" y="${layout.pillY.toFixed(1)}" width="${layout.pillWidth.toFixed(1)}" height="${layout.pillHeight}" rx="6" fill="${pillBgSvg}" fill-opacity="${pillOpacity}" /><text x="${(layout.pillX + layout.pillWidth / 2).toFixed(1)}" y="${(layout.pillY + layout.pillHeight / 2).toFixed(1)}" fill="${layout.pillTextColor}" font-size="11" font-weight="500" text-anchor="middle" dominant-baseline="central" style="font-family:'Inter','PingFang SC',sans-serif">${escapeXml(layout.titleText)}</text>`
           : '',

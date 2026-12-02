@@ -4,6 +4,7 @@ import {
   type AiOverlayExportData,
 } from './aiOverlayExport.ts';
 import { computeStrokeBoundingBox } from '../canvas/eraser.ts';
+import { computeObjectBoundingBox } from '../canvas/objects.ts';
 import {
   computeStrokeOutline,
   drawPaperBackground,
@@ -13,6 +14,7 @@ import {
 } from '../canvas/strokeRenderer.ts';
 import {
   drawDecodedImagesToContext,
+  getCachedDecodedImage,
   loadDecodedImagesForPage,
   type DecodedDrawableImage,
 } from '../canvas/imageUtils.ts';
@@ -167,6 +169,8 @@ export function renderPageThumbnailDataUrl(options: {
   readonly sourceWidth: number;
   readonly sourceHeight: number;
   readonly strokes: readonly Stroke[];
+  readonly referenceImages?: readonly PageReferenceImage[];
+  readonly decodedImages?: readonly DecodedDrawableImage[];
   readonly background: PaperBackground;
   readonly theme: ThemeMode;
   readonly thumbWidth?: number;
@@ -192,12 +196,16 @@ export function renderPageThumbnailDataUrl(options: {
   ctx.setTransform(2, 0, 0, 2, 0, 0);
   drawPaperBackground(ctx, thumbW, thumbH, options.background, options.theme);
 
-  // Fit either the full viewport or overflowing strokes gracefully into thumbnail box
+  // Fit either the full viewport or overflowing strokes / images gracefully into thumbnail box
   let contentMaxX = srcW;
   let contentMaxY = srcH;
   for (const stroke of options.strokes) {
     if (stroke.bbox.maxX > contentMaxX) contentMaxX = stroke.bbox.maxX + 24;
     if (stroke.bbox.maxY > contentMaxY) contentMaxY = stroke.bbox.maxY + 24;
+  }
+  for (const img of options.referenceImages ?? []) {
+    if (img.x + img.width > contentMaxX) contentMaxX = img.x + img.width + 24;
+    if (img.y + img.height > contentMaxY) contentMaxY = img.y + img.height + 24;
   }
 
   const fitScale = Math.min(thumbW / contentMaxX, thumbH / contentMaxY);
@@ -207,6 +215,33 @@ export function renderPageThumbnailDataUrl(options: {
   ctx.save();
   ctx.translate(offsetX, offsetY);
   ctx.scale(fitScale, fitScale);
+
+  if (options.decodedImages && options.decodedImages.length > 0) {
+    drawDecodedImagesToContext(ctx, options.decodedImages);
+  } else if (options.referenceImages && options.referenceImages.length > 0) {
+    for (const img of options.referenceImages) {
+      const cached = getCachedDecodedImage(img.dataUrl);
+      if (cached) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.05, Math.min(1, img.opacity));
+        ctx.drawImage(cached, img.x, img.y, img.width, img.height);
+        ctx.restore();
+      } else {
+        // Lightweight wireframe fallback while image decodes or in headless renderers
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.15, Math.min(0.8, img.opacity));
+        ctx.fillStyle =
+          options.theme === 'dark' ? 'rgba(244, 244, 245, 0.08)' : 'rgba(24, 24, 27, 0.06)';
+        ctx.strokeStyle =
+          options.theme === 'dark' ? 'rgba(244, 244, 245, 0.28)' : 'rgba(24, 24, 27, 0.24)';
+        ctx.lineWidth = Math.max(2, 1.5 / Math.max(0.1, fitScale));
+        ctx.fillRect(img.x, img.y, img.width, img.height);
+        ctx.strokeRect(img.x, img.y, img.width, img.height);
+        ctx.restore();
+      }
+    }
+  }
+
   for (const stroke of options.strokes) {
     drawStrokeToContext(ctx, stroke, options.theme);
   }
@@ -572,8 +607,6 @@ export function parseWorkspaceBackupBundle(
         }
       }
 
-      if (points.length === 0) continue;
-
       const rawStyle = (st.style ?? {}) as Record<string, unknown>;
       const tool: StrokeTool =
         rawStyle.tool === 'highlighter' ? 'highlighter' : 'pen';
@@ -600,14 +633,6 @@ export function parseWorkspaceBackupBundle(
         Number.isFinite(rawAnn.x) &&
         typeof rawAnn.y === 'number' &&
         Number.isFinite(rawAnn.y);
-
-      const rawBbox = st.bbox as Record<string, unknown> | undefined;
-      const hasValidBbox =
-        rawBbox &&
-        typeof rawBbox.minX === 'number' &&
-        typeof rawBbox.minY === 'number' &&
-        typeof rawBbox.maxX === 'number' &&
-        typeof rawBbox.maxY === 'number';
 
       const rawShape = st.shape as Record<string, unknown> | undefined;
       const validShapeKind =
@@ -636,7 +661,24 @@ export function parseWorkspaceBackupBundle(
           }
         : undefined;
 
-      strokes.push({
+      // Drop only records that contain neither drawable points nor textAnnotation/shape objects
+      if (points.length === 0 && !hasValidText && !parsedShape) {
+        continue;
+      }
+
+      const rawBbox = st.bbox as Record<string, unknown> | undefined;
+      const hasValidBbox =
+        rawBbox &&
+        typeof rawBbox.minX === 'number' &&
+        Number.isFinite(rawBbox.minX) &&
+        typeof rawBbox.minY === 'number' &&
+        Number.isFinite(rawBbox.minY) &&
+        typeof rawBbox.maxX === 'number' &&
+        Number.isFinite(rawBbox.maxX) &&
+        typeof rawBbox.maxY === 'number' &&
+        Number.isFinite(rawBbox.maxY);
+
+      const baseStroke: Stroke = {
         id: crypto.randomUUID(),
         pageId: newPageId,
         points,
@@ -674,7 +716,16 @@ export function parseWorkspaceBackupBundle(
               },
             }
           : {}),
-      });
+      };
+
+      strokes.push(
+        hasValidBbox
+          ? baseStroke
+          : {
+              ...baseStroke,
+              bbox: computeObjectBoundingBox(baseStroke),
+            },
+      );
     }
 
     results.push({ page, strokes });
