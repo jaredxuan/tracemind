@@ -1,3 +1,4 @@
+<img width="845" height="700" alt="屏幕截图 2026-12-02 210632" src="https://github.com/user-attachments/assets/e98b0267-557f-4afe-822c-604985c55516" />
 <div align="center">
 
 # TraceMind
